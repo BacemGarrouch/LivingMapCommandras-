@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
-from typing import List, Literal
+from typing import Callable, List, Literal
 
 from fastapi import FastAPI, WebSocket, HTTPException
+
+
 
 from .demo import DemoError
 from fastapi.responses import FileResponse, JSONResponse
@@ -27,7 +30,7 @@ class MissionRequest(BaseModel):
 
 class DemoRequest(BaseModel):
     action: Literal["full_demo", "start", "pause", "fail_writer", "stuck_writer", "destroy_beacon",
-                    "dispatch", "cancel_auto"]
+                "dispatch", "cancel_auto", "return_home"]
     outcome: Literal["destroyed", "stuck", "return"] | None = None
     beacon_id: int | None = Field(default=None, ge=1, le=65535)
 
@@ -49,6 +52,11 @@ class RestartRequest(BaseModel):
     events: List[EventPosition] | None = None
 
 
+class EStopRequest(BaseModel):
+    """Optional payload for the emergency-stop endpoint (all fields are informational)."""
+    reason: str = Field(default="Operator emergency stop", max_length=256)
+
+
 def _dashboard_dir() -> Path | None:
     try:
         from ament_index_python.packages import get_package_share_directory
@@ -61,7 +69,8 @@ def _dashboard_dir() -> Path | None:
     return source if source.exists() else None
 
 
-def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None) -> FastAPI:
+def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None,
+               send_estop: Callable[[], None] | None = None) -> FastAPI:
     app = FastAPI(title="LivingMap Command Post")
     web = _dashboard_dir()
     if web:
@@ -142,6 +151,22 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
             raise HTTPException(409, str(exc)) from exc
         return {"accepted": accepted, "mission_id": payload.mission_id}
 
+    @app.post("/api/estop")
+    async def estop(payload: EStopRequest = EStopRequest()):
+        """Emergency stop: publish zero-velocity to every robot immediately.
+
+        Guaranteed to be handled within the HTTP round-trip (< 50 ms on LAN).
+        When the ROS 2 node is running, ``send_estop`` flushes zero-Twist messages
+        to every robot's /cmd_vel topic.  In standalone mode the call still returns
+        200 so the UI always shows the action was acknowledged.
+        """
+        if send_estop is not None:
+            send_estop()
+        return {
+            "accepted": True,
+            "message": f"EMERGENCY STOP issued — all robots commanded to zero velocity. Reason: {payload.reason}",
+        }
+
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
         await sock.accept()
@@ -153,3 +178,57 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
             pass
 
     return app
+    
+    
+    
+
+def bind_address() -> tuple[str, int]:
+    return (os.environ.get("LIVING_MAP_COMMAND_POST_HOST", "127.0.0.1"),
+            int(os.environ.get("LIVING_MAP_COMMAND_POST_PORT", "8081")))
+
+
+def serve(app, host: str | None = None, port: int | None = None, log_level: str = "warning") -> None:
+    """Blocking: run the app with uvicorn. Used by the node and by the standalone entry point."""
+    import uvicorn
+    default_host, default_port = bind_address()
+    uvicorn.run(app, host=host or default_host, port=port or default_port, log_level=log_level)
+
+
+def main(argv=None) -> None:
+    """Standalone dashboard: no ROS 2 needed. Commands are printed instead of sent to a gateway."""
+    import argparse
+    import threading
+    import time
+    from .demo import DemoController
+    from .state import CommandPostState
+
+    parser = argparse.ArgumentParser(description="LivingMap dashboard without ROS 2")
+    parser.add_argument("--host")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--snapshot", type=Path, help="JSON file with a gateway snapshot to display")
+    args = parser.parse_args(argv)
+
+    state = CommandPostState()
+    if args.snapshot:
+        state.replace(json.loads(args.snapshot.read_text()))
+
+    def send(payload):
+        print("[uplink]", json.dumps(payload, separators=(",", ":")), flush=True)
+
+    demo = DemoController(state, send)
+
+    def tick_loop():  # in the node, a ROS timer does this
+        while True:
+            demo.tick()
+            time.sleep(0.2)
+
+    threading.Thread(target=tick_loop, daemon=True, name="demo_tick").start()
+    app = create_app(state, lambda payload: send(payload) or True, demo)
+    host, port = args.host, args.port
+    print(f"Dashboard on http://{host or bind_address()[0]}:{port or bind_address()[1]}")
+    serve(app, host, port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()
+

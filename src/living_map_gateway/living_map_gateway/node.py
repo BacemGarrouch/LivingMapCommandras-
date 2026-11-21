@@ -79,6 +79,9 @@ class Gateway(Node):
                           for robot in self.fleet}
         self.link_pub = self.create_publisher(String, "link/gateway_tx", 50)
         self.disable_beacon_pub = self.create_publisher(UInt16, "radio/disable_beacon", 10)
+        return_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                reliability=ReliabilityPolicy.RELIABLE)
+        self.writer_return_pub = self.create_publisher(Bool, "/living_map/writer_return_request", return_qos)
         self.create_subscription(ByteMultiArray, "gateway/rf_rx", self.on_packet, 50)
         self.create_subscription(RobotStatus, "gateway/robot_status", self.on_robot, 20)
         self.create_subscription(Float32MultiArray, "radio/metrics", self.on_radio_metric, 50)
@@ -371,6 +374,13 @@ class Gateway(Node):
             return
         if action == "stuck_writer":
             self._call(request_id, self.stuck_client, SetBool.Request(data=True))
+            return
+        if action == "return_home":
+            if not self._robot_reachable("writer"):
+                self.acknowledge(request_id, False, "Writer is out of radio reach; command cannot be delivered")
+                return
+            self.writer_return_pub.publish(Bool(data=True))
+            self.acknowledge(request_id, True, "Return-home command sent to the Writer")
             return
         if action == "destroy_beacon":
             try:

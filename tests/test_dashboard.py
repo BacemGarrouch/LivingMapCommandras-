@@ -30,3 +30,45 @@ def test_command_post_and_harness_views_are_separate():
             assert (await client.post("/api/harness/link", json={"up": False, "restore_after_s": -1})).status_code == 422
     asyncio.run(exercise())
     assert calls == [(False, 20.0), (True, None)]
+
+
+def test_estop_endpoint_halts_all_robots():
+    import asyncio
+    import httpx
+    estop_called = []
+    app = create_app(CommandPostState(), lambda payload: True, send_estop=lambda: estop_called.append(True))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post("/api/estop", json={"reason": "Jury safety stop"})
+            assert res.status_code == 200
+            data = res.json()
+            assert data["accepted"] is True
+            assert "EMERGENCY STOP" in data["message"]
+    asyncio.run(exercise())
+    assert estop_called == [True]
+
+
+def test_jury_mission_report_exporter_elements_and_sections():
+    from living_map_command_post.web import _dashboard_dir
+    web = _dashboard_dir()
+    html = (web / "index.html").read_text(encoding="utf-8")
+    js = (web / "app.js").read_text(encoding="utf-8")
+
+    # 1. "Generate Mission Report" button is present in the UI
+    assert "Generate Mission Report" in html
+    assert "btn-report" in html
+
+    # 2. Mission report generator handles the 4 required handbook deliverables:
+    # - Mission duration
+    assert "Mission Duration" in js
+    # - Beacons detected vs. resolved
+    assert "Beacons Detected vs. Resolved" in js
+    # - Hazard avoidance verification
+    assert "Hazard Avoidance Verification" in js
+    # - Confirmation that all robots safely returned to the entrance
+    assert "safely returned to the entrance" in js or "Safely Returned to Entrance" in js
+
+    # 3. Print preview trigger is wired
+    assert "print()" in js
+

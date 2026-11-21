@@ -226,6 +226,8 @@ class DemoController:
                 raise DemoError("Writer is already failed. Choose New demo for a replay.")
             if action == "stuck_writer" and writer in {"FAILED", "STUCK"}:
                 raise DemoError(f"Writer is already {writer.lower()}.")
+            if action == "return_home" and writer in {"FAILED", "STUCK", "HOME"}:
+                raise DemoError(f"Writer is {writer.lower()}; it cannot return home.")
             if action == "dispatch":
                 if writer not in HANDOVER_STATES and not self.writer_lost:
                     raise DemoError("The Writer is still on its sortie. Brief the Executor once it is "
@@ -250,7 +252,7 @@ class DemoController:
                 if beacon_id is None:
                     raise DemoError("Choose a beacon to destroy.")
                 self._command("destroy_beacon", beacon_id=int(beacon_id))
-            elif action in {"start", "pause", "fail_writer", "stuck_writer"}:
+            elif action in {"start", "pause", "fail_writer", "stuck_writer", "return_home"}:
                 self._command(action)
             else:
                 raise DemoError("Unknown demo action")
@@ -295,6 +297,8 @@ class DemoController:
                         self._transition("WAITING_FAILURE", "Waiting for the Writer's last FAILED transmission", 30)
                     elif action == "stuck_writer":
                         self._transition("WAITING_STUCK", "Waiting for STUCK telemetry relayed over the mesh", 30)
+                    elif action == "return_home":
+                        self._transition("EXPLORING", "Writer recalled; returning to the entrance", 900)
                     elif action == "dispatch":
                         if self.dispatch_queue:
                             # Secure the scene first: the next robot goes in once the

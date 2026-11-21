@@ -12,8 +12,8 @@
 
   --writer: #56d4e8;
   --executor: #f2b84b;
-  --victim: #5fd99a;
-  --gas: #f0727f;
+  --victim: #38bdf8;
+  --gas: #a855f7;
   --fire: #ff9a4d;
   --beacon: #8fb3c4;
   --gateway: #b28cff;
@@ -370,3 +370,101 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 .sw-firebot { background: var(--firebot); transform: rotate(45deg) scale(.85); }
 .role-tag.r-CORRIDOR { color: var(--mesh); border-color: rgba(79, 195, 217, .4); }
 .role-tag.r-DEAD-END { color: var(--muted); border-style: dashed; }
+
+/* Telemetry bar (Task 4.2) */
+.telemetry-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 28px;
+  padding: 8px 16px; background: rgba(7, 13, 18, .85); border-bottom: 1px solid rgba(120, 160, 180, .18); }
+.tm-item { --tone: #8ba3b1; display: flex; align-items: center; gap: 10px; min-width: 0; transition: opacity .3s; }
+.tm-item[data-tone="ok"] { --tone: var(--ok, #5fd99a); }
+.tm-item[data-tone="warn"] { --tone: var(--warn, #f2b84b); }
+.tm-item[data-tone="bad"] { --tone: var(--bad, #f0727f); }
+.tm-item.stale { opacity: .5; }
+.tm-label { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; color: var(--muted, #8ba3b1); }
+.tm-value { font-size: 13px; white-space: nowrap; color: var(--tone); }
+.tm-note { font-size: 12px; white-space: nowrap; color: var(--tone); }
+.tm-meter { width: 120px; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(120, 160, 180, .18); }
+.tm-meter > span { display: block; width: 0; height: 100%; background: var(--tone); transition: width .4s ease, background-color .3s ease; }
+.tm-signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+.tm-signal i { display: block; width: 4px; border-radius: 1px; background: rgba(120, 160, 180, .25); }
+.tm-signal i:nth-child(1) { height: 4px; }
+.tm-signal i:nth-child(2) { height: 7px; }
+.tm-signal i:nth-child(3) { height: 10px; }
+.tm-signal i:nth-child(4) { height: 14px; }
+.tm-signal i.on { background: var(--tone); }
+
+/* ── Emergency Stop button (Task 4.4) ───────────────────────────────────────
+   Always visible in the top-bar. Red with pulsing glow so it is impossible
+   to miss. Clicking fires POST /api/estop and the button briefly shows
+   "STOPPING…" feedback, then returns to ready state.                        */
+.btn-estop {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 8px 18px; border-radius: var(--radius-sm);
+  font-size: 13px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+  color: #fff;
+  background: linear-gradient(180deg, #e84040, #c41f1f);
+  border: 1.5px solid #e84040;
+  cursor: pointer;
+  box-shadow: 0 0 0 0 rgba(232, 64, 64, .5);
+  animation: estop-glow 2.4s ease-in-out infinite;
+  transition: transform .05s, filter .1s, background .15s;
+  white-space: nowrap;
+}
+.btn-estop:hover { filter: brightness(1.15); border-color: #ff6060; }
+.btn-estop:active { transform: scale(.96); }
+.btn-estop:focus-visible { outline: 2px solid #ff8080; outline-offset: 3px; }
+.btn-estop.fired {
+  background: linear-gradient(180deg, #c41f1f, #8b0000);
+  animation: none; filter: brightness(.9);
+}
+.btn-estop .ico { width: 15px; height: 15px; flex: none; }
+@keyframes estop-glow {
+  0%, 100% { box-shadow: 0 0 0 0   rgba(232, 64, 64, .45); }
+  50%       { box-shadow: 0 0 0 7px rgba(232, 64, 64, 0);   }
+}
+
+/* ── Generate Mission Report button (Task 4.5) ───────────────────────────── */
+.btn-report {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: var(--radius-sm);
+  font-size: 12px; font-weight: 700; letter-spacing: .02em;
+  color: var(--text); background: var(--card-2);
+  border: 1px solid var(--line-2); cursor: pointer;
+  transition: all .15s ease;
+}
+.btn-report:hover:not(:disabled) {
+  border-color: var(--writer);
+  color: #fff;
+  background: color-mix(in srgb, var(--writer) 15%, var(--card-2));
+  box-shadow: 0 0 10px rgba(86, 212, 232, .2);
+}
+.btn-report .ico { width: 14px; height: 14px; flex: none; color: var(--writer); }
+
+/* In-page print fallback modal / styles */
+#jury-report-modal {
+  display: none;
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(4, 8, 12, .88);
+  backdrop-filter: blur(8px);
+  overflow: auto; padding: 24px 16px;
+}
+#jury-report-modal.open { display: block; }
+#jury-report-modal .modal-content {
+  max-width: 900px; margin: 0 auto;
+  background: #fff; color: #111;
+  border-radius: 8px; box-shadow: 0 12px 48px rgba(0,0,0,.6);
+  padding: 32px 40px; position: relative;
+}
+
+@media print {
+  body.printing-report > :not(#jury-report-modal) { display: none !important; }
+  body.printing-report #jury-report-modal {
+    display: block !important; position: static !important;
+    background: transparent !important; padding: 0 !important;
+    overflow: visible !important;
+  }
+  body.printing-report #jury-report-modal .modal-content {
+    box-shadow: none !important; border-radius: 0 !important;
+    padding: 0 !important; max-width: 100% !important;
+  }
+  body.printing-report .no-print { display: none !important; }
+}

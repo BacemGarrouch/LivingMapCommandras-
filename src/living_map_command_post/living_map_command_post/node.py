@@ -17,6 +17,7 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
+from geometry_msgs.msg import Twist
 
 from .state import CommandPostState
 from .scenario import prepare_scenario, scenario_layout
@@ -31,6 +32,11 @@ class CommandPost(Node):
         self.mission_pub = self.create_publisher(String, "link/command_post_tx", 20)
         self.create_subscription(String, "command_post/link_rx", self.on_snapshot, 50)
         self.outbox = queue.SimpleQueue()
+        # Emergency-stop: one publisher per robot cmd_vel topic (zero-Twist on demand).
+        _ESTOP_TOPICS = ["/writer/cmd_vel", "/executor/cmd_vel", "/firebot/cmd_vel"]
+        self._estop_pubs = [
+            self.create_publisher(Twist, topic, 10) for topic in _ESTOP_TOPICS
+        ]
         self.declare_parameter("events_file", "")
         events_file = Path(str(self.get_parameter("events_file").value))
         gas_count = 1
@@ -55,6 +61,14 @@ class CommandPost(Node):
         self.demo.note("Harness: satellite link restored" if up else
                        f"Harness: satellite link cut{f' for {restore_after_s:.0f} s' if restore_after_s else ''}")
         return True
+
+    def estop(self) -> None:
+        """Publish a zero-Twist to every robot cmd_vel topic (called from the HTTP thread)."""
+        zero = Twist()   # all fields default to 0.0
+        for pub in self._estop_pubs:
+            pub.publish(zero)
+        self.demo.note("EMERGENCY STOP — zero velocity published to all robots")
+        self.get_logger().warning("EMERGENCY STOP issued via /api/estop")
 
     def tick(self):
         if self.link_restore_at is not None and time.monotonic() >= self.link_restore_at:
@@ -104,19 +118,13 @@ class CommandPost(Node):
         return True
 
     def start_http(self) -> None:
-        import uvicorn
-        from .web import create_app
-        host = os.environ.get("LIVING_MAP_COMMAND_POST_HOST", "127.0.0.1")
-        port = int(os.environ.get("LIVING_MAP_COMMAND_POST_PORT", "8081"))
+        from .web import bind_address, create_app, serve
         app = create_app(self.state, self.request_mission, self.demo, self.request_restart,
-                         lambda: scenario_layout(Path(os.environ.get("LIVING_MAP_ROOT", ""))), self.set_link)
-        thread = threading.Thread(
-            target=lambda: uvicorn.run(app, host=host, port=port, log_level="warning"),
-            daemon=True,
-            name="living_map_command_post_http",
-        )
-        thread.start()
-        self.get_logger().info(f"Command Post available on http://localhost:{port}")
+                         lambda: scenario_layout(Path(os.environ.get("LIVING_MAP_ROOT", ""))),
+                         self.set_link, send_estop=self.estop)
+        threading.Thread(target=serve, args=(app,), daemon=True,
+                         name="living_map_command_post_http").start()
+        self.get_logger().info(f"Command Post available on http://localhost:{bind_address()[1]}")
 
 
 def main() -> None:
