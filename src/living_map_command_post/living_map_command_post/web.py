@@ -8,8 +8,6 @@ from typing import Callable, List, Literal
 
 from fastapi import FastAPI, WebSocket, HTTPException
 
-
-
 from .demo import DemoError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,6 +18,7 @@ class MissionRequest(BaseModel):
     """WHO goes and WHAT the objective is. The robot decides HOW."""
 
     mission_id: int = Field(default=1, ge=1, le=65535)
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
     robot_id: str = Field(default="executor", min_length=1, max_length=32)
     # A specific memory to reach; when omitted the command post picks the most
     # urgent live memory of ``target_type``.
@@ -30,7 +29,7 @@ class MissionRequest(BaseModel):
 
 class DemoRequest(BaseModel):
     action: Literal["full_demo", "start", "pause", "fail_writer", "stuck_writer", "destroy_beacon",
-                "dispatch", "cancel_auto", "return_home"]
+                    "dispatch", "cancel_auto", "return_home"]
     outcome: Literal["destroyed", "stuck", "return"] | None = None
     beacon_id: int | None = Field(default=None, ge=1, le=65535)
 
@@ -70,6 +69,7 @@ def _dashboard_dir() -> Path | None:
 
 
 def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None,
+               estop: Callable[[], bool] | None = None,
                send_estop: Callable[[], None] | None = None) -> FastAPI:
     app = FastAPI(title="LivingMap Command Post")
     web = _dashboard_dir()
@@ -110,6 +110,27 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     def api_state():
         return snapshot()
 
+    @app.post("/api/estop")
+    async def emergency_stop(payload: EStopRequest = EStopRequest()):
+        """Emergency stop: publish zero-velocity to every robot immediately.
+
+        Guaranteed to be handled within the HTTP round-trip (< 50 ms on LAN).
+        When the ROS 2 node is running, ``send_estop`` (or legacy ``estop``)
+        flushes zero-Twist messages to every robot's /cmd_vel topic.  In
+        standalone mode the call still returns 200 so the UI always shows
+        the action was acknowledged.
+        """
+        handler = send_estop if send_estop is not None else estop
+        if handler is not None:
+            result = handler()
+            # send_estop returns None, estop returns bool -- normalise
+            if result is False:
+                raise HTTPException(503, "Emergency stop unavailable")
+        return {
+            "accepted": True,
+            "message": f"EMERGENCY STOP issued \u2014 all robots commanded to zero velocity. Reason: {payload.reason}",
+        }
+
     @app.post("/api/demo")
     def demo_action(payload: DemoRequest):
         if demo is None:
@@ -145,27 +166,12 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     @app.post("/api/mission")
     async def mission(payload: MissionRequest):
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+        data["request_id"] = payload.request_id or __import__("uuid").uuid4().hex
         try:
             accepted = bool(send_mission(data))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"accepted": accepted, "mission_id": payload.mission_id}
-
-    @app.post("/api/estop")
-    async def estop(payload: EStopRequest = EStopRequest()):
-        """Emergency stop: publish zero-velocity to every robot immediately.
-
-        Guaranteed to be handled within the HTTP round-trip (< 50 ms on LAN).
-        When the ROS 2 node is running, ``send_estop`` flushes zero-Twist messages
-        to every robot's /cmd_vel topic.  In standalone mode the call still returns
-        200 so the UI always shows the action was acknowledged.
-        """
-        if send_estop is not None:
-            send_estop()
-        return {
-            "accepted": True,
-            "message": f"EMERGENCY STOP issued — all robots commanded to zero velocity. Reason: {payload.reason}",
-        }
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
@@ -178,9 +184,7 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
             pass
 
     return app
-    
-    
-    
+
 
 def bind_address() -> tuple[str, int]:
     return (os.environ.get("LIVING_MAP_COMMAND_POST_HOST", "127.0.0.1"),
@@ -231,4 +235,3 @@ def main(argv=None) -> None:
 
 if __name__ == "__main__":
     main()
-

@@ -1000,6 +1000,11 @@ class Executor(Node):
             status.pose.pose.orientation.w = 1.0
         status.detail = self._detail()[:240]
         status.battery_percent = float(self.battery.level)
+        status.at_entrance = self.homing == "back at the entrance" or (
+            self.mission is None and self.home is not None and self.pose is not None
+            and math.dist(self.pose, self.home) <= float(self.get_parameter("home_tolerance_m").value)
+        )
+        status.return_failed = self.homing == "could not get back to the entrance"
         self.status_pub.publish(status)
 
         if self.mission is not None and not self.active and not self.complete and not self.failed and not self.phase:

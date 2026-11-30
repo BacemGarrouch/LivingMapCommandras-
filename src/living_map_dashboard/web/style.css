@@ -12,8 +12,8 @@
 
   --writer: #56d4e8;
   --executor: #f2b84b;
-  --victim: #38bdf8;
-  --gas: #a855f7;
+  --victim: #5fd99a;
+  --gas: #f0727f;
   --fire: #ff9a4d;
   --beacon: #8fb3c4;
   --gateway: #b28cff;
@@ -371,7 +371,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 .role-tag.r-CORRIDOR { color: var(--mesh); border-color: rgba(79, 195, 217, .4); }
 .role-tag.r-DEAD-END { color: var(--muted); border-style: dashed; }
 
-/* Telemetry bar (Task 4.2) */
+/* ---------- Telemetry bar (battery volts + radio RSSI) ---------- */
 .telemetry-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 28px;
   padding: 8px 16px; background: rgba(7, 13, 18, .85); border-bottom: 1px solid rgba(120, 160, 180, .18); }
 .tm-item { --tone: #8ba3b1; display: flex; align-items: center; gap: 10px; min-width: 0; transition: opacity .3s; }
@@ -392,10 +392,10 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 .tm-signal i:nth-child(4) { height: 14px; }
 .tm-signal i.on { background: var(--tone); }
 
-/* ── Emergency Stop button (Task 4.4) ───────────────────────────────────────
-   Always visible in the top-bar. Red with pulsing glow so it is impossible
+/* ---------- Emergency Stop button ---------- */
+/* Always visible in the top-bar. Red with pulsing glow so it is impossible
    to miss. Clicking fires POST /api/estop and the button briefly shows
-   "STOPPING…" feedback, then returns to ready state.                        */
+   "STOPPING..." feedback, then returns to ready state.                        */
 .btn-estop {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 8px 18px; border-radius: var(--radius-sm);
@@ -422,7 +422,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   50%       { box-shadow: 0 0 0 7px rgba(232, 64, 64, 0);   }
 }
 
-/* ── Generate Mission Report button (Task 4.5) ───────────────────────────── */
+/* ---------- Generate Mission Report button ---------- */
 .btn-report {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 6px 12px; border-radius: var(--radius-sm);

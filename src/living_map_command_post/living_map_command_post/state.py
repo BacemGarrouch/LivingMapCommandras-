@@ -14,15 +14,24 @@ class CommandPostState:
             "network": {"long_distance_link": "WAITING"}, "elapsed_s": 0.0,
         }
 
-    def replace(self, snapshot: dict) -> None:
+    def replace(self, snapshot: dict) -> bool:
         with self._lock:
             update = copy.deepcopy(snapshot)
+            incoming_time = update.get("generated_at")
+            current_time = self._snapshot.get("generated_at")
+            if incoming_time is not None and current_time is not None:
+                try:
+                    if float(incoming_time) < float(current_time):
+                        return False
+                except (TypeError, ValueError):
+                    pass
             # The gateway omits an unchanged map to save uplink bandwidth.
             if "map" not in update and update.get("map_version") is not None \
                     and update.get("map_version") == self._snapshot.get("map_version"):
                 update["map"] = self._snapshot.get("map")
             self._snapshot = update
             self.received_at = time.monotonic()
+            return True
 
     def snapshot(self) -> dict:
         with self._lock:

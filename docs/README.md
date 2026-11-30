@@ -4,7 +4,23 @@ LivingMap implements the TSYP14 **mines & tunnels** scenario in simulation.
 This documentation follows the information from its creation underground to its
 use by the next robot.
 
-## Suggested reading
+This is the **unified** documentation set, produced after merging three team
+repositories into a single coherent ROS 2 workspace.
+
+## Unified merge documents
+
+These documents describe the merged system specifically:
+
+| Document | Purpose |
+|---|---|
+| [Unified architecture](unified_architecture.md) | System architecture after merge: package map, data flow, fleet FSM, ROS interface, dashboard design |
+| [Merged features list](FEATURES.md) | Complete feature catalogue with source attribution (P1/P2/P3/Unified) |
+| [Conflict resolution log](CONFLICT_RESOLUTION.md) | Every deliberate merge decision with rationale |
+| [Limitations](LIMITATIONS.md) | Simulation scope, communication model limits, fleet constraints, future work |
+| [Test report](TEST_REPORT.md) | 178 passing tests, 1 skipped, 0 failures; merged feature coverage |
+| [Demonstration procedure](DEMONSTRATION.md) | Step-by-step jury demo guide (full sim, headless, standalone dashboard) |
+
+## Original technical documents
 
 1. Follow [architecture](architecture.md), [beacon design](beacon_protocol.md),
    [coordinate frames](coordinate_frames.md) and [data flow](data_flow.md) for implementation detail.
@@ -12,6 +28,15 @@ use by the next robot.
    to understand what has been demonstrated and what remains uncertain.
 3. Use the [jury instructions](../instructions.md) to reproduce the simulation.
 4. Read the [physical implementation plan](implementation_plan.md) for the final phase.
+
+## Suggested reading order for jurors
+
+1. Start with the [demonstration procedure](DEMONSTRATION.md)
+2. Review the [test report](TEST_REPORT.md) for automated validation
+3. Read [unified architecture](unified_architecture.md) for system design
+4. Check [merged features](FEATURES.md) for completeness
+5. See [limitations](LIMITATIONS.md) for scope boundaries
+6. Follow [jury instructions](../instructions.md) for setup
 
 ## Reading the visuals
 
@@ -48,5 +73,4 @@ artwork and text. The slide deck reuses those figures. The
 [beacon-frame PNG](diagrams/beacon_frame.png) is also included for README display
 and easy reuse. Local media/report generators
 are excluded from the submission; reading the documents or running the simulation
-does not require them. Reveal.js attribution is recorded in
-[presentation/vendor/README.md](presentation/vendor/README.md).
+does not require them. The report and slide deck are not part of this archive.

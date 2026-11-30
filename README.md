@@ -19,6 +19,50 @@ The robots write their results back into the beacons.
 | [Documentation index](docs/README.md) | Requirement mapping and detailed technical documents |
 | [Recorded evidence](docs/results/README.md) | Scenario logs, gateway snapshots and the limits of each recording |
 
+## Unified features
+
+This repository merges three team contributions into a single coherent system.
+Every feature from all three source repositories is present in the unified build:
+
+**Operational dashboard (command post view at `/`)**
+- Live occupancy map with robot positions, beacon memories and hazard zones
+- Enhanced markers: victim triage priority badges, gas exclusion rings, fire resolution state
+- Telemetry bar with battery voltage estimation (LiFePO₄ discharge curve) and RSSI signal bars
+- Emergency Stop (E-STOP) button — publishes zero-velocity Twist to all robots via REST API
+- Jury Mission Report generator — printable HTML with KPIs, beacon audit, hazard verification and return status
+- Mission dispatch with UUID request IDs and deduplication
+- Return-home action for recalled writers
+
+**Simulation harness (at `/harness`)**
+- Event placement bar — drag victims, gas zones, fire and hazards to new positions
+- Fault injection: destroy writer, stuck writer, destroy beacon, cut/restore satellite link
+- Restart simulation with speed (normal/fast/very_fast) and mode (autonomous/guided) selection
+- Scenario persistence and freshness validation
+
+**Fleet orchestration**
+- Staged state machine: IDLE → FIRE → FIRE_RETURN → RESCUE → RESCUE_RETURN → COMPLETE/FAILED/HALTED
+- RobotWatchdog with LIVE/COMMUNICATION_LOST/UNKNOWN telemetry freshness states
+- Fire-before-victims priority ordering
+- Emergency stop halts all robots and prevents auto-resume
+
+**Communication infrastructure**
+- 33-byte CRC-protected beacon protocol with v2 wire format
+- Serial radio transport with FrameParser resynchronization and pyserial reconnection backoff
+- SimTransport for hardware-free testing
+- Mesh networking with wall-aware RF propagation
+- Long-distance link model with store-and-forward outage recovery
+- Stale snapshot rejection based on timestamp comparison
+
+**Return-home telemetry**
+- `at_entrance` and `return_failed` fields in RobotStatus messages
+- Writer populates `at_entrance` when state is HOME
+- Executor populates `at_entrance` based on homing state and distance to entrance
+- Gateway publishes `writer_return_request` on TRANSIENT_LOCAL QoS topic
+
+See [docs/FEATURES.md](docs/FEATURES.md) for the complete merged features list with
+source attribution, and [docs/CONFLICT_RESOLUTION.md](docs/CONFLICT_RESOLUTION.md)
+for how conflicting implementations were resolved.
+
 ## Why this design
 
 - **Memory belongs to the environment.** Beacon records persist independently of the Writer.
@@ -75,10 +119,12 @@ Recorded scenarios have one gas hazard; the current default has two and waits fo
 both before automatically ending the Writer's sortie. See the
 [evidence notes](docs/results/README.md) for scenario boundaries.
 
-**149 automated tests passed** on 5 October 2026. The central suite covers beacon
+**178 automated tests passed** (1 skipped without ROS) on November 2026. The central suite covers beacon
 encoding, aging, placement, persistence, RF/mesh logic, GPS translation, mission
-policies and integration guards. The headless information-flow demo also passes.
-These checks complement recorded navigation; no package-local ROS tests are declared.
+policies, fleet orchestration, E-STOP, jury mission report generation, dashboard
+harness views, transport resilience, scenario validation and integration guards.
+The headless information-flow demo also passes. These checks complement recorded
+navigation; no package-local ROS tests are declared.
 
 ## Run it
 
@@ -144,5 +190,5 @@ prototype. The [implementation plan](docs/implementation_plan.md) describes that
 | `src/living_map_executor` | Mission inheritance, beacon routes, hazard policy, actions and write-back |
 | `src/living_map_command_post`, `src/living_map_dashboard` | Dispatch, simulation harness and browser interface |
 | `src/living_map_sim`, `src/living_map_bringup` | Robot models, mine world, launch and startup guards |
-| `config/`, `tests/`, `scripts/` | Parameters, central test suite and setup/run commands |
+| `config/`, `tests/`, `tools/`, `scripts/` | Parameters, central test suite (179 tests), headless demo tools and setup/run commands |
 | `docs/` | Technical documents, vector figures, report, presentation and recorded evidence |

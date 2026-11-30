@@ -71,4 +71,3 @@ def test_jury_mission_report_exporter_elements_and_sections():
 
     # 3. Print preview trigger is wired
     assert "print()" in js
-

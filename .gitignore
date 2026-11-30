@@ -20,8 +20,3 @@ runtime/*
 /docs/diagrams/*.png
 !/docs/diagrams/beacon_frame.png
 /scripts/run_navigation.sh
-
-*.bak
-*.before_*
-*.egg-info/
-mineapp.js

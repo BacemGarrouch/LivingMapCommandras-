@@ -221,6 +221,8 @@ class Writer(Node):
         if pose is not None:
             msg.pose.pose = pose
         msg.battery_percent = float(self.battery.level)
+        msg.at_entrance = msg.state == "HOME"
+        msg.return_failed = False
         self.status.publish(msg)
 
 

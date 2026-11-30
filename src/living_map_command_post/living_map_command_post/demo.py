@@ -6,6 +6,8 @@ import threading
 import time
 import uuid
 
+from .fleet import FleetOrchestrator
+
 
 class DemoError(ValueError):
     pass
@@ -78,10 +80,10 @@ def select_target(snapshot, event_type=TARGET_EVENT_TYPE, mission_id=1):
     return targets[0] if targets else None
 
 
-def select_robot(snapshot, event_type=TARGET_EVENT_TYPE, exclude=()):
+def select_robot(snapshot, event_type=TARGET_EVENT_TYPE, exclude=(), fleet=None):
     """WHO: a ready robot whose capabilities match the objective."""
     robots = snapshot.get("robots", {})
-    for robot_id, spec in FLEET.items():
+    for robot_id, spec in (fleet or FLEET).items():
         if robot_id in exclude or event_type not in spec["capabilities"]:
             continue
         if robots.get(robot_id, {}).get("state") in READY_STATES:
@@ -89,12 +91,13 @@ def select_robot(snapshot, event_type=TARGET_EVENT_TYPE, exclude=()):
     return None
 
 
-def plan_dispatch(snapshot):
+def plan_dispatch(snapshot, fleet=None, mission_types=None):
     """WHO goes WHERE: one capable ready robot per event type, its targets in priority order."""
     plan, used = [], set()
-    for event_type in MISSION_TYPES:
+    fleet = fleet or FLEET
+    for event_type in mission_types or MISSION_TYPES:
         targets = select_targets(snapshot, event_type)
-        robot_id = select_robot(snapshot, event_type, exclude=used) if targets else None
+        robot_id = select_robot(snapshot, event_type, exclude=used, fleet=fleet) if targets else None
         if targets and robot_id:
             plan.append((robot_id, targets))
             used.add(robot_id)
@@ -103,7 +106,7 @@ def plan_dispatch(snapshot):
 
 class DemoController:
     def __init__(self, state, send, mode="autonomous", clock=time.monotonic, speed="normal",
-                 min_gas_hazards=1):
+                 min_gas_hazards=1, fleet=None, mission_types=None):
         self.state = state
         self.send = send
         self.clock = clock
@@ -111,6 +114,8 @@ class DemoController:
         self.mode = mode
         self.speed = speed
         self.min_gas_hazards = min_gas_hazards
+        self.fleet = fleet or FLEET
+        self.mission_types = mission_types or MISSION_TYPES
         self.outcome = "destroyed"
         self.phase = "READY"
         self.message = "Start exploration or run the full sequence."
@@ -121,10 +126,15 @@ class DemoController:
         self.returning_logged = False
         self.dispatch_queue = []
         self.dispatched = []
+        self.dispatch_targets = {}
         self.securing_since = None
         # Set once the Writer was destroyed and went radio silent before its last FAILED
         # transmission could get out: it is lost, even though its last report says otherwise.
         self.writer_lost = False
+        # Independent verified-state tracker. The legacy demo state machine
+        # remains responsible for UI sequencing; this tracker supplies an
+        # objective/return verification record from live snapshots.
+        self.verified_fleet = FleetOrchestrator()
         self._log("Command post ready")
 
     def _log(self, message):
@@ -143,7 +153,8 @@ class DemoController:
                     "navigation_mode": self.mode, "speed": self.speed, "outcome": self.outcome,
                     "gas_hazards_required": self.min_gas_hazards,
                     "fleet": {robot_id: {"model": spec["model"], "role": spec["role"]}
-                              for robot_id, spec in FLEET.items()},
+                              for robot_id, spec in self.fleet.items()},
+                    "verified_fleet": self.verified_fleet.snapshot(),
                     "events": copy.deepcopy(self.events)}
 
     @staticmethod
@@ -176,20 +187,62 @@ class DemoController:
     def _dispatch(self, snapshot):
         if not self.has_target(snapshot):
             raise DemoError("Record a victim memory before dispatching.")
-        plan = plan_dispatch(snapshot)
+        plan = plan_dispatch(snapshot, self.fleet, self.mission_types)
         if not any(robot_id == "executor" for robot_id, _ in plan):
             raise DemoError("No ready robot can take the victim mission. Choose New demo for a replay.")
         for robot_id, targets in plan:
             what = " then ".join(
                 f"{EVENT_NAMES[int(t['event_type'])]} B{int(t['beacon_id']):03d} (severity {t.get('severity', '?')}, "
                 f"{round(float(t.get('confidence', 0)) * 100)}%, {t.get('freshness', '?').lower()})" for t in targets)
-            self._log(f"Decision: WHO = {robot_id} ({FLEET[robot_id]['model']}); WHAT = {what}. "
+            self._log(f"Decision: WHO = {robot_id} ({self.fleet[robot_id]['model']}); WHAT = {what}. "
                       "HOW is left to the robot.")
         if any(int(m.get("event_type", 0)) == 2 for m in live_memories(snapshot)):
             self._log("Gas: no robot can neutralise it; every robot keeps it out of its route.")
         self.dispatched = [robot_id for robot_id, _ in plan]
+        self.dispatch_targets = {robot_id: [int(t["beacon_id"]) for t in targets]
+                                for robot_id, targets in plan}
         self.dispatch_queue = list(plan)
+        self.verified_fleet.start(live_memories(snapshot))
         self._send_next_brief()
+
+    def _update_verified_fleet(self, snapshot):
+        """Update verification from telemetry without trusting acknowledgements."""
+        if self.verified_fleet.phase.value in {"IDLE", "COMPLETE", "FAILED", "HALTED"}:
+            return
+        robots = {}
+        for robot_id, robot in snapshot.get("robots", {}).items():
+            detail = str(robot.get("detail", ""))
+            robots[robot_id] = dict(robot, comms=(
+                "COMMUNICATION_LOST" if robot.get("comms") in {"SILENT", "UNKNOWN"} else robot.get("comms", "LIVE")
+            ), at_entrance=bool(robot.get("at_entrance") or "back at the entrance" in detail),
+            return_failed=bool(robot.get("return_failed") or "could not get back" in detail))
+        self.verified_fleet.update(snapshot.get("memories", []), robots)
+
+    def _try_reassign(self, snapshot, failed_robot):
+        """Move an unfinished objective to another ready capable robot."""
+        targets = self.dispatch_targets.get(failed_robot, [])
+        memories = {int(m.get("beacon_id", 0)): m for m in snapshot.get("memories", [])}
+        needed = {int(memories[bid].get("event_type", 0)) for bid in targets if bid in memories
+                  and not is_resolved(memories[bid])}
+        if not needed:
+            return False
+        for candidate, spec in self.fleet.items():
+            if candidate == failed_robot or candidate in self.dispatched:
+                continue
+            if snapshot.get("robots", {}).get(candidate, {}).get("state") not in READY_STATES:
+                continue
+            if not needed.issubset(set(spec.get("capabilities", ()) )):
+                continue
+            self.dispatched.append(candidate)
+            self.dispatch_targets[candidate] = targets
+            labels = ", ".join(f"B{b:03d}" for b in targets)
+            self._log(f"Reassigning {labels} from {failed_robot} to {candidate}")
+            self._command("dispatch", mission_id=1, robot_id=candidate,
+                          target_beacon_id=targets[0], target_beacon_ids=targets,
+                          objective=f"Reassigned targets {labels}")
+            self._transition("REASSIGNING", f"{candidate} taking over after {failed_robot} failure", 300)
+            return True
+        return False
 
     def _send_next_brief(self):
         robot_id, targets = self.dispatch_queue.pop(0)
@@ -204,6 +257,7 @@ class DemoController:
     def request(self, action, outcome=None, beacon_id=None):
         with self.lock:
             snapshot = self.state.snapshot()
+            self._update_verified_fleet(snapshot)
             writer = snapshot.get("robots", {}).get("writer", {}).get("state")
             executor = snapshot.get("robots", {}).get("executor", {}).get("state")
             if action == "cancel_auto":
@@ -307,7 +361,7 @@ class DemoController:
                                                          "is out and the fire robot is back at the entrance", 600)
                             self.securing_since = None
                         else:
-                            robots = " and ".join(FLEET[r]["model"] for r in self.dispatched)
+                            robots = " and ".join(self.fleet[r]["model"] for r in self.dispatched)
                             self._transition("EXECUTING", f"Briefed the {robots}; each navigates with its own logic "
                                                           "from inherited memories", 900)
                     elif action == "destroy_beacon":
@@ -395,8 +449,9 @@ class DemoController:
                 robot_id = next(r for r in self.dispatched
                                 if snapshot.get("robots", {}).get(r, {}).get("state") == "MISSION_FAILED")
                 detail = snapshot.get("robots", {}).get(robot_id, {}).get("detail", "")
-                self._fail(f"The {FLEET[robot_id]['model']} stopped its mission: {detail}" if detail else
-                           f"The {FLEET[robot_id]['model']} stopped its mission. Start a new demo.")
+                if not self._try_reassign(snapshot, robot_id):
+                    self._fail(f"The {self.fleet[robot_id]['model']} stopped its mission: {detail}" if detail else
+                               f"The {self.fleet[robot_id]['model']} stopped its mission. Start a new demo.")
             elif self.automatic and self.clock() > self.deadline:
                 self._fail("Sequence timed out. Inspect exploration or replay in the labelled guided demo mode.")
 

@@ -23,6 +23,7 @@ from .dedup import DedupCache
 from .forward import ForwardDecision, LatestSnapshotForwarder
 from .map_codec import coarse_runs, known_fraction
 from .state import GatewayState
+from .transport import SerialTransport
 
 EVENT_NAMES = {1: "VICTIM", 2: "GAS_HAZARD", 3: "BLOCKED_PATH", 4: "FIRE"}
 # Telemetry older than this means the robot is out of radio reach (or gone).
@@ -51,6 +52,12 @@ class Gateway(Node):
         self.declare_parameter("age_scale", 1.0)
         # Rescue robots the Outside Network can brief and route messages to.
         self.declare_parameter("fleet", ["executor"])
+        self.declare_parameter("serial_enabled", False)
+        self.declare_parameter("serial_port", "")
+        self.declare_parameter("serial_baud", 115200)
+        self.declare_parameter("serial_timeout", 0.05)
+        self.declare_parameter("serial_rssi_trailer", False)
+        self.declare_parameter("serial_reconnect_s", 2.0)
         self.fleet = [str(robot) for robot in self.get_parameter("fleet").value]
 
         self.state = GatewayState()
@@ -64,9 +71,23 @@ class Gateway(Node):
         self.last_snapshot = ""
         self.control_acks = {}
         self.pending_controls = set()
+        self.seen_mission_requests: set[str] = set()
         self.full_map: OccupancyGrid | None = None
         self.map_received_at: float | None = None
         self.topology: dict = {}
+        self.serial_transport = None
+        if bool(self.get_parameter("serial_enabled").value):
+            port = str(self.get_parameter("serial_port").value).strip()
+            if not port:
+                self.get_logger().error("serial_enabled is true but serial_port is empty; serial input disabled")
+            else:
+                self.serial_transport = SerialTransport(
+                    port=port,
+                    baud=int(self.get_parameter("serial_baud").value),
+                    timeout=float(self.get_parameter("serial_timeout").value),
+                    rssi_trailer=bool(self.get_parameter("serial_rssi_trailer").value),
+                    reconnect_s=float(self.get_parameter("serial_reconnect_s").value),
+                )
         self.sent_map_version: float | None = None
         self.sent_map_at = 0.0
         self.fail_client = self.create_client(Trigger, "writer/fail")
@@ -93,6 +114,7 @@ class Gateway(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, "gateway/map_rx", self.on_map, map_qos)
         self.create_timer(1.0, self.age_tick)
+        self.create_timer(0.05, self.poll_serial)
         self.create_timer(0.1, self.process_mission_requests)
         self.create_timer(1.0, self.publish_snapshot)
 
@@ -197,6 +219,16 @@ class Gateway(Node):
             f"[{'/'.join(roles(packet.flags)) or 'NAV'}] local=({packet.x_m:.2f},{packet.y_m:.2f})"
         )
 
+    def poll_serial(self) -> None:
+        """Feed optional physical-radio frames through the normal CRC/dedup path."""
+        if self.serial_transport is None:
+            return
+        for radio_frame in self.serial_transport.poll():
+            if radio_frame.rssi_dbm is not None:
+                self.state.update_network(last_rssi_dbm=radio_frame.rssi_dbm,
+                                          last_link_quality=radio_frame.link_quality)
+            self.on_packet(ByteMultiArray(data=list(radio_frame.data)))
+
     def on_robot(self, msg: RobotStatus) -> None:
         previous = self.state.robot(msg.robot_id)
         history = previous.get("history", [])
@@ -214,6 +246,8 @@ class Gateway(Node):
                 "detail": msg.detail,
                 "last_seen": time.time(),
                 "comms": "LIVE",
+                "at_entrance": bool(msg.at_entrance),
+                "return_failed": bool(msg.return_failed),
                 "battery": round(float(msg.battery_percent), 1) if msg.battery_percent >= 0 else None,
                 "history": history,
                 "gps": self._gps(x, y),
@@ -311,9 +345,21 @@ class Gateway(Node):
         if not isinstance(payload, dict):
             self.get_logger().warning("Rejected invalid command-post mission")
             return
+        request_id = payload.get("request_id")
+        if request_id is not None:
+            if not isinstance(request_id, str) or not 1 <= len(request_id) <= 64:
+                self.get_logger().warning("Rejected mission with invalid request_id")
+                return
+            if request_id in self.seen_mission_requests:
+                self.get_logger().info("Ignored duplicate mission request %s", request_id)
+                return
         error = self.request_mission(payload)
         if error:
             self.get_logger().warning(f"Rejected command-post mission: {error}")
+        elif request_id is not None:
+            self.seen_mission_requests.add(request_id)
+            if len(self.seen_mission_requests) > 4096:
+                self.seen_mission_requests.pop()
 
     def acknowledge(self, request_id, success, message):
         ack = {"request_id": request_id, "success": bool(success), "message": message}
@@ -515,6 +561,8 @@ def main() -> None:
     try:
         rclpy.spin(node)
     finally:
+        if node.serial_transport is not None:
+            node.serial_transport.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
