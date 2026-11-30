@@ -35,7 +35,7 @@
     <span class="pill" id="pill-link"><span class="led" id="link-led"></span><span id="link-text">Link —</span></span>
     <span class="pill mono" id="elapsed">T+0s</span>
     <span class="pill subtle" id="mode-badge">Autonomous exploration</span>
-    <a class="pill view-switch command-only" href="/harness">Simulation harness ↗</a>
+    <a class="pill view-switch command-only demo-only" href="/harness">Simulation harness ↗</a>
     <a class="pill view-switch harness-only" href="/">← Command post</a>
   </div>
   <button id="estop-btn" class="btn btn-estop" aria-label="Emergency stop: halt all robots in radio reach">
@@ -55,12 +55,12 @@
 
 <section class="telemetry-bar" aria-label="Hardware telemetry">
   <div class="tm-item" id="tm-firebot" data-tone="none">
-    <span class="tm-label">Fire robot battery</span>
+    <span class="tm-label">FireBot battery</span>
     <span class="tm-meter"><span id="tm-firebot-bar"></span></span>
     <span class="tm-value mono" id="tm-firebot-value">—</span>
   </div>
   <div class="tm-item" id="tm-executor" data-tone="none">
-    <span class="tm-label">Rescue robot battery</span>
+    <span class="tm-label">RescueBot battery</span>
     <span class="tm-meter"><span id="tm-executor-bar"></span></span>
     <span class="tm-value mono" id="tm-executor-value">—</span>
   </div>
@@ -122,8 +122,8 @@
         <div id="tooltip" class="tooltip" hidden></div>
         <ul class="legend" aria-label="Map legend">
           <li><span class="sw sw-writer"></span>Writer</li>
-          <li><span class="sw sw-executor"></span>Rescue robot</li>
-          <li><span class="sw sw-firebot"></span>Fire robot</li>
+          <li><span class="sw sw-executor"></span>RescueBot</li>
+          <li><span class="sw sw-firebot"></span>FireBot</li>
           <li><svg class="ico c-victim"><use href="#i-victim"/></svg>Victim</li>
           <li><svg class="ico c-gas"><use href="#i-gas"/></svg>Gas</li>
           <li><svg class="ico c-fire"><use href="#i-fire"/></svg>Fire</li>
@@ -142,13 +142,13 @@
           <div class="bar battery-bar"><span id="writer-battery-bar"></span></div>
         </article>
         <article class="robot" id="robot-executor">
-          <div class="robot-head"><span class="sw sw-executor"></span><b>Rescue robot</b><span class="robot-model">Executor</span><span class="state" id="executor-state">WAITING</span></div>
+          <div class="robot-head"><span class="sw sw-executor"></span><b>RescueBot</b><span class="robot-model">Executor</span><span class="state" id="executor-state">WAITING</span></div>
           <p class="robot-detail" id="executor-detail">Waiting for telemetry</p>
           <dl class="robot-meta"><div><dt>Telemetry</dt><dd class="mono" id="executor-age">—</dd></div><div><dt>Battery</dt><dd class="mono" id="executor-battery">—</dd></div></dl>
           <div class="bar battery-bar"><span id="executor-battery-bar"></span></div>
         </article>
         <article class="robot" id="robot-firebot">
-          <div class="robot-head"><span class="sw sw-firebot"></span><b>Fire robot</b><span class="robot-model">Executor</span><span class="state" id="firebot-state">WAITING</span></div>
+          <div class="robot-head"><span class="sw sw-firebot"></span><b>FireBot</b><span class="robot-model">Executor</span><span class="state" id="firebot-state">WAITING</span></div>
           <p class="robot-detail" id="firebot-detail">Waiting for telemetry</p>
           <dl class="robot-meta"><div><dt>Telemetry</dt><dd class="mono" id="firebot-age">—</dd></div><div><dt>Battery</dt><dd class="mono" id="firebot-battery">—</dd></div></dl>
           <div class="bar battery-bar"><span id="firebot-battery-bar"></span></div>
@@ -172,7 +172,7 @@
 
     <aside class="side">
       <section class="card control" aria-labelledby="demo-title">
-        <p class="eyebrow">Demo control · via gateway uplink</p>
+        <p class="eyebrow"><span class="demo-only">Demo control</span><span class="ops-only">Operator commands</span> · via gateway uplink</p>
         <h2 id="demo-title">Ready when you are</h2>
         <p class="phase-msg" id="demo-message">Connect to the gateway to start.</p>
         <div class="readiness" aria-label="Recorded event memories">
@@ -180,16 +180,16 @@
           <span class="ready-chip c-gas" id="gas-ready"><svg class="ico"><use href="#i-gas"/></svg><span>Gas</span></span>
           <span class="ready-chip c-fire" id="fire-ready"><svg class="ico"><use href="#i-fire"/></svg><span>Fire</span></span>
         </div>
-        <fieldset class="seg seg-3" id="outcome-seg">
+        <fieldset class="seg seg-3 demo-only" id="outcome-seg">
           <legend>How the Writer's sortie ends</legend>
           <label><input type="radio" name="outcome" value="destroyed" checked><span>Destroyed<small>radio dies</small></span></label>
           <label><input type="radio" name="outcome" value="stuck"><span>Stuck<small>keeps relaying</small></span></label>
           <label><input type="radio" name="outcome" value="return"><span>Returns<small>best case</small></span></label>
         </fieldset>
-        <button id="full-demo" class="btn btn-primary" data-action="full_demo"><svg class="ico"><use href="#i-play"/></svg><span>Run full demo</span></button>
-        <button id="cancel-auto" class="btn btn-ghost" data-action="cancel_auto" hidden>Stop automatic sequencing</button>
+        <button id="full-demo" class="btn btn-primary demo-only" data-action="full_demo"><svg class="ico"><use href="#i-play"/></svg><span>Run full demo</span></button>
+        <button id="cancel-auto" class="btn btn-ghost demo-only" data-action="cancel_auto" hidden>Stop automatic sequencing</button>
         <div class="group">
-          <p class="group-title">Manual stages</p>
+          <p class="group-title"><span class="demo-only">Manual stages</span><span class="ops-only">Mission commands</span></p>
           <div class="btn-grid">
             <button class="btn" data-action="start"><svg class="ico"><use href="#i-play"/></svg>Start Exploration</button>
             <button class="btn" data-action="pause"><svg class="ico"><use href="#i-pause"/></svg>Pause Writer</button>
@@ -250,8 +250,8 @@
         </div>
         <dl class="kv">
           <div><dt>Writer uplink</dt><dd class="mono" id="mesh-writer">—</dd></div>
-          <div><dt>Rescue robot uplink</dt><dd class="mono" id="mesh-executor">—</dd></div>
-          <div><dt>Fire robot uplink</dt><dd class="mono" id="mesh-firebot">—</dd></div>
+          <div><dt>RescueBot uplink</dt><dd class="mono" id="mesh-executor">—</dd></div>
+          <div><dt>FireBot uplink</dt><dd class="mono" id="mesh-firebot">—</dd></div>
         </dl>
         <p class="footnote" id="net">Gateway telemetry unavailable</p>
       </section>

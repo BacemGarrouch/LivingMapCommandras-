@@ -18,7 +18,7 @@ from living_map_beacons.protocol import FRAME_SIZE, decode, roles
 from living_map_interfaces.msg import BeaconSeedBatch, MissionBrief, RobotStatus
 
 from .dedup import DedupCache
-from .estop import broadcast_payload, estop_delivery
+from .estop import TOPIC as ESTOP_TOPIC, broadcast_payload, estop_delivery
 from .forward import ForwardDecision, LatestSnapshotForwarder
 from .map_codec import coarse_runs, known_fraction
 from .memory import DEFAULT_ANCHOR, EVENT_NAMES, gps, memory_from_packet
@@ -105,7 +105,7 @@ class Gateway(Node):
         self.writer_return_pub = self.create_publisher(Bool, "/living_map/writer_return_request", return_qos)
         # Emergency stop: one latched broadcast on the mine radio, naming the robots the
         # mesh can reach. A robot that joins later hears the latest state.
-        self.estop_pub = self.create_publisher(String, "inside/estop", return_qos)
+        self.estop_pub = self.create_publisher(String, ESTOP_TOPIC, return_qos)
         self.create_subscription(ByteMultiArray, "gateway/rf_rx", self.on_packet, 50)
         self.create_subscription(RobotStatus, "gateway/robot_status", self.on_robot, 20)
         self.create_subscription(Float32MultiArray, "radio/metrics", self.on_radio_metric, 50)

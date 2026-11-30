@@ -299,6 +299,14 @@ motion is a grid simulation with ideal localisation, so it does not validate
 navigation. The header reads "Standalone sim" so it is never mistaken for the
 Gazebo run.
 
+### Operations mode (no simulation controls)
+
+For the physical phase (handbook Task 4.1), start the command post with
+`LIVING_MAP_UI_MODE=operations` (for example `LIVING_MAP_UI_MODE=operations
+./scripts/run_demo.sh`, or `./scripts/run_standalone.sh --ui-mode operations`).
+The harness link, Writer-outcome selector and "Run full demo" disappear, and the
+server refuses fault injection, link control and restarts. The default is `demo`.
+
 ### Headless information-flow check
 
 To exercise the information flow in a terminal only:

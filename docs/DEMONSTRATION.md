@@ -91,9 +91,10 @@ After the Writer's sortie ends (destroyed, stuck, or returned):
 At any point during the mission:
 
 1. Click the red **E-STOP** button in the dashboard
-2. The stop travels over the satellite link to the gateway, which broadcasts it
-   on the mine radio. A red banner appears and, once the gateway answers, names
-   the robots that heard it and any that are out of radio reach
+2. Zero velocity goes straight to every robot's `cmd_vel` (the banner shows how
+   long it took), and a latched stop travels over the satellite link to the
+   gateway, which broadcasts `/robot_estop`. Once the gateway answers, the banner
+   names the robots that heard it and any that are out of radio reach
 3. Robots that heard it report `E_STOPPED`; automatic sequencing is cancelled
    and motion commands are refused while it is latched
 4. **Release…** asks for confirmation. Nothing resumes by itself: a halted
@@ -214,6 +215,6 @@ PYTHONPATH=src/living_map_command_post python3 -m living_map_command_post.web \
 | Gazebo blank | Check GPU drivers; retry with `LIVING_MAP_RVIZ=false` |
 | Robots frozen | Check `/clock` topic; wait for Nav2 lifecycle activation |
 | Dashboard not loading | Verify port 8081; check `curl http://localhost:8081/api/state` |
-| E-STOP banner says "not confirmed" | The uplink or gateway is down; check `ros2 topic echo /living_map/inside/estop` and the link status |
+| E-STOP banner says "not confirmed" | The uplink or gateway is down; check `ros2 topic echo /robot_estop` and the link status |
 | Report blank | Ensure popup blocker is disabled; check browser console |
 | Writer not returning | Verify `writer_return_request` topic; check writer state |

@@ -42,7 +42,7 @@ brief Executor and Fire robots, which resolve events and write results back.
 |  [State Manager] <--snapshots-- gateway telemetry               |
 |  [Demo Controller] <--staged FSM--> fleet orchestration         |
 |  [Web Dashboard] <--FastAPI/WebSocket--> browser UI             |
-|  [E-STOP] --> uplink --> gateway radio broadcast (latched)     |
+|  [E-STOP] --> zero cmd_vel + latched /robot_estop via gateway  |
 |  [Report] --> printable evidence report from received data     |
 +================================================================+
 ```
@@ -154,28 +154,35 @@ The view is detected client-side: `HARNESS = location.pathname === '/harness'`
 
 ### E-STOP flow
 
+Both options of handbook Handshake 1, agreed by the command team lead on 30 November 2026:
+
 ```
-Browser button --> POST /api/estop {engaged: true}            (202: "sent", never "stopped")
-  --> DemoController.emergency_stop(): latch, cancel automatic sequencing,
-      drop pending commands, halt the verified fleet tracker
-  --> uplink {kind: "estop", engaged, request_id}  (long-distance link; retried every 3 s, same ID)
-    --> gateway.on_estop(): refuse briefs/start/recall while engaged
-      --> inside/estop (String JSON, TRANSIENT_LOCAL): {engaged, robots: [ids in radio reach]}
-        --> Writer: pause exploration (explorer cancels its goal), zero cmd_vel, E_STOPPED
-        --> Executors: cancel Nav2 goals, hold zero cmd_vel, E_STOPPED, mission -> failed
-      --> ack: "E-STOP broadcast heard by ...; OUT OF REACH: ..."
-  <-- dashboard banner shows exactly which robots heard it
+Browser button --> POST /api/estop {engaged: true}           (answers 202 "sent", never "stopped")
+  1. Fast path (option a, Task 4.4): zero Twist on /writer/cmd_vel, /executor/cmd_vel,
+     /firebot/cmd_vel, published before the HTTP answer (time reported in ms), then
+     streamed at 20 Hz to every robot not yet reporting E_STOPPED while the stop is latched.
+  2. Latched path (option b): DemoController latches, cancels automatic sequencing,
+     drops pending commands, halts the fleet tracker, and sends
+     {kind: "estop", engaged, request_id} over the uplink (retried every 3 s, same ID)
+     --> gateway: refuses briefs/start/recall while engaged and publishes
+         /robot_estop (std_msgs/String JSON {engaged, robots, request_id}, TRANSIENT_LOCAL)
+         naming the robots the mesh can reach
+       --> Writer: pauses exploration, zero cmd_vel, E_STOPPED
+       --> Executors: cancel Nav2 goals, hold zero cmd_vel, E_STOPPED, mission -> failed
+     <-- ack "E-STOP broadcast heard by ...; OUT OF REACH: ..." shown in the dashboard banner
 ```
 
-The command post has no direct line to any robot (design rule 3), so the stop
-crosses the satellite link and the mine radio like every other command. During
-a link outage it is queued and retried; if no acknowledgement arrives after ten
-attempts the dashboard says robots may still be moving. Release is an explicit,
-confirmed operator action and nothing resumes by itself: a halted Executor
-reports `MISSION_FAILED` ("halted by emergency stop") and must be re-briefed.
-The robot-side handling (Writer and Executor nodes) has not been run under ROS
-in this revision; the command-post, gateway logic and standalone simulator paths
-are covered by tests.
+Why both: zero `Twist` alone is overridden by the Nav2 controller on its next cycle and leaves
+the goal active, while the latched path takes a satellite-link round trip and only reaches robots
+in radio range. Together the robot gets zero velocity at once and drops its goal as soon as it
+hears `/robot_estop`. A robot that never hears it is held only while the stream lasts: on release
+it can resume its previous goal, and the release confirmation names such robots.
+
+In the Phase 1 simulation the fast path reaches every robot directly through ROS; physically it
+is the entrance Wi-Fi of Handshake 2 and only reaches robots within its coverage. Release is an
+explicit, confirmed operator action and sends no zero velocity. The robot-side handling (Writer
+and Executor nodes) and the command-post publishers have not been run under ROS in this
+revision; the command-post logic, gateway decision and the standalone simulator are tested.
 
 ### Mission report
 
@@ -232,7 +239,8 @@ resolved against it.
 | `inside/<robot>_beacon_write`, `inside/<robot>_beacon_confirmed` | ByteMultiArray / UInt16 | default | Executors | Radio / Gateway |
 | `/living_map/writer_return_request` | Bool | TRANSIENT_LOCAL, RELIABLE | Gateway | Writer |
 | `link/gateway_tx`, `link/command_post_tx`, `link/status` | String (JSON) / Bool | default | Gateway / Command Post / Link sim | Link sim / Gateway |
-| `inside/estop` | String (JSON `{engaged, robots, request_id}`) | TRANSIENT_LOCAL, RELIABLE | Gateway | Writer, Executors |
+| `/robot_estop` | String (JSON `{engaged, robots, request_id}`) | TRANSIENT_LOCAL, RELIABLE | Gateway | Writer, Executors |
+| `/<robot>/cmd_vel` (`writer`, `executor`, `firebot`) | Twist | default | Command Post (E-STOP fast path) | Robot |
 
 ## Configuration
 

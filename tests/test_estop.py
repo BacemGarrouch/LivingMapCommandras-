@@ -104,3 +104,48 @@ def test_robots_obey_only_broadcasts_that_name_them():
     assert applies_to(payload, "writer") is None
     assert applies_to(broadcast_payload(False, ["executor"], "def"), "executor") is False
     assert applies_to("not json", "executor") is None
+
+
+def _client_app(direct_stop):
+    from living_map_command_post.web import create_app
+    state, sent, now, demo = controller()
+    return create_app(state, lambda payload: True, demo, direct_stop=direct_stop), sent, demo
+
+
+def test_estop_fast_path_sends_zero_velocity_before_answering_and_only_on_engage():
+    import asyncio
+    import httpx
+    calls = []
+    app, sent, demo = _client_app(lambda: calls.append("zero") or 0.4)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = (await client.post("/api/estop", json={})).json()
+            assert calls == ["zero"] and res["direct_stop_ms"] == 0.4
+            assert "Zero velocity sent directly" in res["message"]
+            res = (await client.post("/api/estop", json={"engaged": False})).json()
+            assert calls == ["zero"] and res["direct_stop_ms"] is None   # release sends no zero
+    asyncio.run(exercise())
+    assert [p["engaged"] for p in sent] == [True, False]   # latched path both times
+
+
+def test_latched_path_still_goes_out_if_the_direct_path_fails():
+    import asyncio
+    import httpx
+
+    def broken():
+        raise RuntimeError("cmd_vel publisher gone")
+    app, sent, demo = _client_app(broken)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            res = await client.post("/api/estop", json={})
+            assert res.status_code == 202 and res.json()["direct_stop_ms"] is None
+    asyncio.run(exercise())
+    assert sent and sent[-1]["kind"] == "estop"
+    assert any("direct zero-velocity command failed" in e["message"] for e in demo.snapshot()["events"])
+
+
+def test_broadcast_topic_is_the_handbook_shared_topic():
+    from living_map_gateway.estop import TOPIC
+    assert TOPIC == "/robot_estop"

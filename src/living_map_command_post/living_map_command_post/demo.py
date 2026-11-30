@@ -37,8 +37,8 @@ SECURE_TIMEOUT_S = 600
 # The fleet the command post can send. It decides WHO goes and WHAT the target
 # is; each robot decides HOW to get there.
 FLEET = {
-    "firebot": {"model": "fire robot", "capabilities": {4}, "role": "extinguish fires"},
-    "executor": {"model": "rescue robot", "capabilities": {1}, "role": "reach and assist victims"},
+    "firebot": {"model": "FireBot", "capabilities": {4}, "role": "extinguish fires"},
+    "executor": {"model": "RescueBot", "capabilities": {1}, "role": "reach and assist victims"},
 }
 # Which event types the command post sends a robot to, in dispatch order: clear
 # fires first, then reach victims. Gas has no capable robot and is only avoided.
@@ -371,7 +371,7 @@ class DemoController:
                 if not self.has_target(snapshot):
                     raise DemoError("Record the victim memory before dispatching.")
                 if executor not in READY_STATES:
-                    raise DemoError("The rescue robot already has a mission. Choose New demo for a replay.")
+                    raise DemoError("The RescueBot already has a mission. Choose New demo for a replay.")
             if action == "full_demo":
                 if executor != "READY":
                     raise DemoError("Choose New demo before starting another sequence.")
@@ -442,8 +442,8 @@ class DemoController:
                         if self.dispatch_queue:
                             # Secure the scene first: the next robot goes in once the
                             # fire robot is done and back out of the tunnels.
-                            self._transition("SECURING", "Fire robot briefed; the rescue robot goes in once the fire "
-                                                         "is out and the fire robot is back at the entrance", 600)
+                            self._transition("SECURING", "FireBot briefed; the RescueBot goes in once the fire "
+                                                         "is out and the FireBot is back at the entrance", 600)
                             self.securing_since = None
                         else:
                             robots = " and ".join(self.fleet[r]["model"] for r in self.dispatched)
@@ -502,33 +502,33 @@ class DemoController:
             elif self.phase == "SECURING":
                 fire = snapshot.get("robots", {}).get("firebot", {})
                 if fire.get("state") == "MISSION_FAILED":
-                    self._fail(f"The fire robot stopped its mission: {fire.get('detail', '')}")
+                    self._fail(f"The FireBot stopped its mission: {fire.get('detail', '')}")
                 elif fire.get("state") == "MISSION_COMPLETE":
                     if self.securing_since is None:
                         self.securing_since = self.clock()
-                        self._log("Fire out and beacon updated; fire robot returning to the entrance")
+                        self._log("Fire out and beacon updated; FireBot returning to the entrance")
                     home = "back at the entrance" in fire.get("detail", "") or "could not get back" in fire.get("detail", "")
                     # Wait for the fire robot's own report (home, or could not get back). The
                     # timeout is only a safety net: it counts wall-clock seconds, and a loaded
                     # machine runs the simulation several times slower than real time.
                     if home or self.clock() - self.securing_since > SECURE_TIMEOUT_S:
-                        self._log("Scene secured: briefing the rescue robot")
+                        self._log("Scene secured: briefing the RescueBot")
                         self._send_next_brief()
             elif self.phase == "EXECUTING" and self.dispatched and all(
                     snapshot.get("robots", {}).get(r, {}).get("state") == "MISSION_COMPLETE" for r in self.dispatched):
                 self.automatic = False
                 done = []
                 if "firebot" in self.dispatched:
-                    done.append("the fire robot put the fire out")
+                    done.append("the FireBot put the fire out")
                 detail = snapshot.get("robots", {}).get("executor", {}).get("detail", "")
                 victims = len((snapshot.get("missions", {}).get("executor") or {}).get("target_beacon_ids") or [1])
                 assisted = max(1, detail.count("now advertises RESOLVED"))
                 missed = detail.count("not reached")
                 assisted = min(assisted, victims - missed) if missed else assisted
                 if missed:
-                    done.append(f"the rescue robot assisted {assisted} of {victims} victims; {missed} could not be reached")
+                    done.append(f"the RescueBot assisted {assisted} of {victims} victims; {missed} could not be reached")
                 else:
-                    done.append("the rescue robot reached and assisted " +
+                    done.append("the RescueBot reached and assisted " +
                                 (f"{victims} victims in priority order" if victims > 1 else "the victim"))
                 self._transition("COMPLETE", "Mission complete: " + " and ".join(done) +
                                  "; each marked its beacon resolved. Extraction is outside Phase 1.")

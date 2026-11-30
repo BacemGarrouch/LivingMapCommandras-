@@ -17,6 +17,7 @@ from .watchdog import RobotWatchdog, LOST
 
 import rclpy
 from rclpy.node import Node
+from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
@@ -34,6 +35,13 @@ class CommandPost(Node):
         for robot_id in ("writer", "executor", "firebot"):
             self.watchdog.register(robot_id)
         self.mission_pub = self.create_publisher(String, "link/command_post_tx", 20)
+        # E-STOP fast path (handbook Handshake 1 option (a), Task 4.4): zero velocity on each
+        # robot's own cmd_vel. In the physical setup this is the entrance Wi-Fi (Handshake 2).
+        # It is paired with the latched /robot_estop broadcast sent through the gateway, which
+        # makes robots cancel their Nav2 goals; zero Twist alone would be overridden by Nav2.
+        self.robot_ids = ("writer", "executor", "firebot")
+        self.cmd_vel_pubs = {rid: self.create_publisher(Twist, f"/{rid}/cmd_vel", 10) for rid in self.robot_ids}
+        self.create_timer(0.05, self.stream_zero_velocity)
         self.create_subscription(String, "command_post/link_rx", self.on_snapshot, 50)
         self.outbox = queue.SimpleQueue()
         self.pending_missions: dict[str, dict] = {}
@@ -130,6 +138,31 @@ class CommandPost(Node):
                 if robot_id in robots and health == LOST:
                     robots[robot_id]["comms"] = "COMMUNICATION_LOST"
 
+    def direct_stop(self) -> float:
+        """Publish zero velocity to every robot at once; returns the time taken in ms."""
+        start = time.perf_counter()
+        zero = Twist()
+        for publisher in self.cmd_vel_pubs.values():
+            publisher.publish(zero)
+        return (time.perf_counter() - start) * 1000.0
+
+    def stream_zero_velocity(self) -> None:
+        """While the stop is latched, keep sending zero to robots not yet reporting E_STOPPED.
+
+        A robot that heard /robot_estop has cancelled its goals and holds itself;
+        one that did not (out of radio reach) still gets zero velocity at 20 Hz on
+        this direct path for as long as the operator keeps the stop engaged.
+        """
+        if not self.demo.estop:
+            return
+        with self.state._lock:
+            robots = self.state._snapshot.get("robots", {})
+            pending = [rid for rid in self.robot_ids
+                       if (robots.get(rid) or {}).get("state") not in {"E_STOPPED", "FAILED"}]
+        zero = Twist()
+        for rid in pending:
+            self.cmd_vel_pubs[rid].publish(zero)
+
     def request_mission(self, payload: dict) -> bool:
         """Send a WHO/WHAT mission through the uplink; the gateway validates it."""
         payload = dict(payload)
@@ -158,7 +191,7 @@ class CommandPost(Node):
         port = int(os.environ.get("LIVING_MAP_COMMAND_POST_PORT", "8081"))
         app = create_app(self.state, self.request_mission, self.demo, self.request_restart,
                          lambda: scenario_layout(Path(os.environ.get("LIVING_MAP_ROOT", ""))),
-                         self.set_link)
+                         self.set_link, direct_stop=self.direct_stop)
         thread = threading.Thread(
             target=lambda: uvicorn.run(app, host=host, port=port, log_level="warning"),
             daemon=True,

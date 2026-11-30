@@ -184,6 +184,10 @@ class Simulation:
         self.sent_map_at = -1e9
         self.control_acks: dict[str, dict] = {}
         self.estop_engaged = False
+        # E-STOP fast path: zero velocity streamed on every robot's cmd_vel by the command post.
+        # Modelled as the entrance Wi-Fi of handbook Handshake 2 reaching every robot; it holds
+        # motion but does not cancel goals: only robots that hear /robot_estop drop their mission.
+        self.direct_hold = False
         self.topology: dict = {}
 
         self.timers = {"advertise": 0.0, "telemetry": 0.0, "snapshot": 0.0, "topology": 0.0, "map": 0.0}
@@ -632,7 +636,8 @@ class WriterBrain:
                 self.destroy()
                 r.detail = "Lost: battery depleted; last transmission before radio loss"
                 return
-        moving = self.enabled and not self.stuck and not r.estopped and self.phase != "HOME"
+        moving = (self.enabled and not self.stuck and not r.estopped and not sim.direct_hold
+                  and self.phase != "HOME")
         if moving:
             if sim.t >= self.reveal_at:
                 self.reveal_at = sim.t + 0.5
@@ -842,7 +847,7 @@ class ExecutorBrain:
 
     def step(self, dt: float) -> None:
         sim, r = self.sim, self.robot
-        moving = bool(r.path) and not r.estopped
+        moving = bool(r.path) and not r.estopped and not sim.direct_hold
         r.battery.update(dt, r.pose)
         if moving:
             _move(r, sim.speed * dt)

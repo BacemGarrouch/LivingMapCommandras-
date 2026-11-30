@@ -88,25 +88,32 @@ return cycle (though the fleet state machine handles this).
 
 ## Dashboard limitations
 
-### E-STOP is a radio command, with radio limits
+### E-STOP: two paths, each with limits
 
-The E-STOP is sent over the satellite link to the gateway, which broadcasts it
-on the mine radio (`inside/estop`). Robots that hear it cancel their Nav2 goals,
-hold zero velocity and report `E_STOPPED`. Consequences, by design:
+The E-STOP sends zero velocity directly on each robot's `cmd_vel` (fast path)
+and a latched stop over the satellite link to the gateway, which broadcasts
+`/robot_estop` on the mine radio. Robots that hear the broadcast cancel their
+Nav2 goals, hold zero velocity and report `E_STOPPED`. Consequences:
 
-- A robot **out of radio reach does not hear it**. The dashboard banner names
-  such robots; they may still be moving.
-- During a **satellite-link outage** the stop is queued and retried every 3 s
-  (same request ID). After ten unacknowledged attempts the dashboard warns that
-  robots may still be moving.
+- The **fast path does not cancel goals**. A robot that never hears
+  `/robot_estop` is held only while the zero-velocity stream lasts (20 Hz while
+  engaged, competing with its Nav2 controller), and can resume its previous
+  goal on release. The banner and the release confirmation name such robots.
+- Physically the fast path is the entrance Wi-Fi (handbook Handshake 2): it only
+  reaches robots in its coverage. In the Phase 1 simulation it reaches all.
+- A robot **out of radio reach does not hear the latched stop**.
+- During a **satellite-link outage** the latched stop is queued and retried every
+  3 s (same request ID). After ten unacknowledged attempts the dashboard warns
+  that robots may still be moving.
 - It is a **mission-level stop**, not a certified safety function: there is no
   hardware interlock, and the simulated robots rely on software to stop.
 - After release, a halted Executor stays where it is with `MISSION_FAILED`.
   The gateway only briefs robots at the entrance, so a robot halted deep in the
   mine cannot currently be recalled from the dashboard; restart the run.
-- The Writer and Executor node changes for the E-STOP were written without a
-  ROS 2 runtime available and have **not been run under Gazebo**; the
-  command-post, gateway decision logic and standalone simulator are tested.
+- The Writer, Executor and command-post node changes for the E-STOP (including
+  the 50 ms fast path) were written without a ROS 2 runtime available and have
+  **not been run under Gazebo**, so the 50 ms target is unmeasured on ROS; the
+  command-post logic, gateway decision and standalone simulator are tested.
 
 ### Mission report requires browser print support
 

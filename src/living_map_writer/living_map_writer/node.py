@@ -78,7 +78,7 @@ class Writer(Node):
         self.create_subscription(Odometry, "/writer/odom", self.on_odom, 10)
         self.create_subscription(String, "writer_explorer_state", self.on_explorer_state, qos)
         self.create_subscription(Bool, "writer_return_request", self.on_return_request, qos)
-        self.create_subscription(String, "inside/estop", self.on_estop, qos)
+        self.create_subscription(String, "/robot_estop", self.on_estop, qos)  # Handshake 1 (b)
         self.create_timer(0.5, self.tick)
         self.failed_pub.publish(Bool(data=False))
         self.enabled_pub.publish(Bool(data=self.enabled))

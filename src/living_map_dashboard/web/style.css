@@ -469,6 +469,10 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   body.printing-report .no-print { display: none !important; }
 }
 
+/* ---------- Demo vs operations mode (handbook Task 4.1) ---------- */
+body:not(.ops) .ops-only { display: none !important; }
+body.ops .demo-only { display: none !important; }
+
 /* ---------- Latched emergency stop ---------- */
 .btn-estop.engaged {
   background: #2a0c0c; color: #ffb3b3; border-color: #ff6060; animation: none;

@@ -162,3 +162,21 @@ def test_handbook_command_team_mechanisms_are_used_without_ros():
         rt.request_mission({"robot_id": "executor", "target_beacon_id": victim["beacon_id"], "request_id": "same"})
     run_until(rt, lambda: False, 30)
     assert len(briefs) == 1
+
+
+def test_direct_path_holds_robots_even_when_the_latched_stop_cannot_get_through():
+    """Satellite link down: /robot_estop cannot reach the gateway, but zero velocity holds the robots.
+    They never heard the latched stop, so they keep their goals and continue after release."""
+    rt = started("stuck")
+    assert run_until(rt, lambda: rt.sim.robots["firebot"].state == "NAVIGATING")
+    with rt.sim.lock:
+        rt.sim.set_link(False)
+    rt.direct_stop()
+    rt.demo.emergency_stop()
+    held = rt.sim.robots["firebot"].pose
+    run_until(rt, lambda: False, 10)
+    assert rt.sim.robots["firebot"].pose == held
+    assert rt.sim.robots["firebot"].state == "NAVIGATING"          # did not hear /robot_estop
+    rt.demo.emergency_stop(False)
+    run_until(rt, lambda: False, 5)
+    assert rt.sim.robots["firebot"].pose != held                    # resumes: it never dropped its goal

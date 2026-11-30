@@ -1,14 +1,19 @@
-"""Emergency stop as a radio broadcast from the gateway.
+"""Emergency stop, latched path: a radio broadcast from the gateway on ``/robot_estop``.
 
-The command post sits beyond the long-distance link and has no direct line to
-any robot, so an emergency stop is an uplink command like every other. The
-gateway turns it into one broadcast on the mine radio. Only robots the mesh can
-currently route to will hear it; the acknowledgement says exactly which ones,
-so the operator never sees "all robots stopped" when one is out of reach.
+Handbook Handshake 1 option (b): one shared topic every robot subscribes to.
+The command post also sends zero velocity directly on each robot's ``cmd_vel``
+(option (a), the fast path for the 50 ms target); this module is the second,
+latched path that makes robots cancel their navigation goals and stay stopped.
+
+The command post reaches the gateway over the long-distance link; the gateway
+broadcasts on the mine radio. Only robots the mesh can currently route to will
+hear it, and the acknowledgement says exactly which ones.
 """
 from __future__ import annotations
 
 import json
+
+TOPIC = "/robot_estop"
 
 
 def estop_delivery(engaged: bool, robot_routes: dict, robots: dict) -> dict:
@@ -40,7 +45,7 @@ def estop_delivery(engaged: bool, robot_routes: dict, robots: dict) -> dict:
 
 
 def broadcast_payload(engaged: bool, robots: list[str], request_id: str) -> str:
-    """The message carried on ``inside/estop``. Robots obey only if they are listed."""
+    """The message carried on ``/robot_estop``. Robots obey only if they are listed."""
     return json.dumps({"engaged": bool(engaged), "robots": list(robots), "request_id": request_id},
                       separators=(",", ":"))
 

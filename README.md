@@ -28,8 +28,11 @@ Every feature from all three source repositories is present in the unified build
 - Live occupancy map with robot positions, beacon memories and hazard zones
 - Enhanced markers: victim triage priority badges, gas exclusion rings, fire resolution state
 - Telemetry bar with battery voltage estimation (LiFePO₄ discharge curve) and RSSI signal bars
-- Emergency stop — latched, sent through the gateway uplink and broadcast on the mine radio; the
-  dashboard names the robots that heard it and any out of reach; nothing resumes by itself
+- Emergency stop — zero velocity sent directly on each robot's `cmd_vel`, plus a latched
+  `/robot_estop` broadcast relayed by the gateway that makes robots drop their goals; the dashboard
+  names the robots that heard it and any out of reach
+- Operations mode — `LIVING_MAP_UI_MODE=operations` removes the harness link and every
+  fault-injecting control from the operator page, and the server refuses them
 - Mission report — printable evidence built only from received telemetry (measured trail clearance
   to hazards, robot-reported returns, blank evaluator verdict)
 - Mission dispatch with UUID request IDs and deduplication
@@ -121,7 +124,7 @@ Recorded scenarios have one gas hazard; the current default has two and waits fo
 both before automatically ending the Writer's sortie. See the
 [evidence notes](docs/results/README.md) for scenario boundaries.
 
-**199 automated tests pass** (1 skipped without ROS; 30 November 2026). Besides unit tests for
+**205 automated tests pass** (1 skipped without ROS; 30 November 2026). Besides unit tests for
 encoding, aging, placement, persistence, RF/mesh, GPS, policies, fleet tracking, transport and the
 web API, the suite now runs **complete missions end to end** — every Writer outcome, E-STOP, link
 outage, beacon loss — through the real command post against the standalone simulator. Nothing in

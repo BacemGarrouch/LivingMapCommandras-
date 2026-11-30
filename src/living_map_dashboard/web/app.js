@@ -55,7 +55,7 @@ let scenario = null;
 const placing = () => HARNESS && Boolean($('placement-type').value);
 const layers = { trails: true, mesh: true, links: false, zones: true, walls: false };
 const HANDOVER = ['FAILED', 'STUCK', 'HOME'];
-const ROBOT_NAMES = { writer: 'Writer', executor: 'Rescue robot', firebot: 'Fire robot' };
+const ROBOT_NAMES = { writer: 'Writer', executor: 'RescueBot', firebot: 'FireBot' };   // handbook names; IDs unchanged
 const RESCUE = ['executor', 'firebot'];
 const tx = m => (m.target_x ?? m.x), ty = m => (m.target_y ?? m.y);
 const resolved = m => (m.roles || []).includes('RESOLVED');
@@ -746,7 +746,9 @@ function render() {
 
   setText('demo-title', PHASES[d.phase] || 'Connecting');
   $('demo-title').classList.toggle('error', d.phase === 'ERROR');
-  setText('demo-message', d.message || 'Waiting for demo controls.');
+  setText('demo-message', uiMode === 'operations' && d.phase === 'READY' && !d.estop?.engaged
+    ? 'Start exploration, then dispatch the fleet once the Writer is lost, stuck or home.'
+    : d.message || 'Waiting for demo controls.');
 
   const mission = state.mission || {};
   const fleet = d.fleet || {};
@@ -853,7 +855,7 @@ $('beacon-target').addEventListener('change', render);
    gateway uplink and broadcast on the mine radio; only robots in radio reach hear
    it. It is latched: nothing moves again until the operator releases it, and even
    then nothing resumes by itself. The banner shows what the gateway confirmed.   */
-let estopSending = false;
+let estopSending = false, directStopMs = null;
 function renderEstop(d) {
   const e = d.estop || {}, btn = $('estop-btn'), banner = $('estop-banner');
   const engaged = Boolean(e.engaged);
@@ -871,14 +873,27 @@ function renderEstop(d) {
   else text = 'Waiting for the gateway to confirm which robots heard it.';
   const out = (r.unreachable || []).map(id => ROBOT_NAMES[id] || id);
   setText('estop-title', engaged ? 'EMERGENCY STOP ENGAGED' : 'EMERGENCY STOP NOT CONFIRMED');
-  setText('estop-text', text);
+  const direct = engaged && directStopMs != null
+    ? `Zero velocity sent directly to every robot (${num(directStopMs, 1)} ms) and streamed while engaged. ` : '';
+  const named = text.replace(/\b(writer|executor|firebot)\b/g, id => ROBOT_NAMES[id] || id);
+  setText('estop-text', `${direct}Latched stop: ${named}`);
   $('estop-warn').hidden = !out.length && r.success !== false;
   setText('estop-warn', out.length ? `Not reached: ${out.join(', ')}. These robots may still be moving.`
     : 'No confirmation from the gateway: robots may still be moving.');
 }
 
+function releaseWarning() {
+  const r = state.demo_control?.estop?.report || {};
+  const heard = new Set(r.reachable || []);
+  const active = Object.entries(state.robots || {}).filter(([, v]) => v.state && v.state !== 'FAILED').map(([id]) => id);
+  const unheard = active.filter(id => !heard.has(id)).map(id => ROBOT_NAMES[id] || id);
+  let text = 'Release the emergency stop?\n\nRobots that heard the latched stop stay where they are; re-brief them or start a new demo.';
+  if (unheard.length) text += `\n\nWARNING: ${unheard.join(', ')} did not confirm the latched stop and may resume their previous task as soon as the direct zero-velocity stream ends.`;
+  return text;
+}
+
 async function sendEstop(engaged) {
-  if (!engaged && !confirm('Release the emergency stop?\n\nRobots stay where they are. Nothing resumes by itself: you will need to re-brief robots or start a new demo.')) return;
+  if (!engaged && !confirm(releaseWarning())) return;
   estopSending = true; render();
   const notice = $('notice');
   try {
@@ -887,6 +902,7 @@ async function sendEstop(engaged) {
       body: JSON.stringify({ engaged, reason: 'Operator emergency stop' }),
     });
     const data = await res.json();
+    if (res.ok && engaged) directStopMs = data.direct_stop_ms ?? null;
     notice.textContent = res.ok ? data.message : `E-STOP ${engaged ? '' : 'release '}failed: ${data.detail || res.status}`;
   } catch (err) {
     notice.textContent = `E-STOP request failed: ${err.message}. The command post may be unreachable.`;
@@ -1322,6 +1338,14 @@ function openMissionReport() {
   attach($('btn-report'));
   document.querySelectorAll('[data-action="report"], .btn-report, #btn-report').forEach(attach);
 }());
+
+/* ---------- UI mode ---------- */
+let uiMode = 'demo';
+fetch('/api/config').then(r => r.ok ? r.json() : {}).then(cfg => {
+  uiMode = cfg.ui_mode === 'operations' ? 'operations' : 'demo';
+  document.body.classList.toggle('ops', uiMode === 'operations');
+  render();
+}).catch(() => {});
 
 /* ---------- WebSocket connection ---------- */
 function connect() {

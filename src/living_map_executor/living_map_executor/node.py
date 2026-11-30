@@ -149,7 +149,8 @@ class Executor(Node):
         self.create_subscription(MissionBrief, "inside/mission_brief", self.on_brief, 10)
         self.create_subscription(BeaconSeedBatch, f"inside/{rid}_seed_batch", self.on_seed_batch, 10)
         self.create_subscription(ByteMultiArray, f"{rid}/rf_rx", self.on_live_packet, 20)
-        self.create_subscription(String, "inside/estop", self.on_estop,
+        # Handbook Handshake 1 option (b): shared latched stop topic.
+        self.create_subscription(String, "/robot_estop", self.on_estop,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                             reliability=ReliabilityPolicy.RELIABLE))
         self.create_timer(0.5, self.tick)

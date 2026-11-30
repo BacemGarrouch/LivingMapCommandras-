@@ -58,6 +58,18 @@ class EStopRequest(BaseModel):
     reason: str = Field(default="Operator emergency stop", max_length=256)
 
 
+# Handbook Task 4.1: the operator page of the physical phase carries no simulation
+# controls. "demo" (default) keeps the Phase 1 jury demo; "operations" hides them in
+# the browser and refuses them here, so the switch is not only cosmetic.
+UI_MODES = ("demo", "operations")
+SIMULATION_ACTIONS = {"full_demo", "cancel_auto", "fail_writer", "stuck_writer", "destroy_beacon"}
+
+
+def ui_mode_from_env() -> str:
+    mode = os.environ.get("LIVING_MAP_UI_MODE", "demo").strip().lower()
+    return mode if mode in UI_MODES else "demo"
+
+
 def _dashboard_dir() -> Path | None:
     try:
         from ament_index_python.packages import get_package_share_directory
@@ -70,9 +82,22 @@ def _dashboard_dir() -> Path | None:
     return source if source.exists() else None
 
 
-def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None) -> FastAPI:
+def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None,
+               direct_stop=None, ui_mode: str | None = None) -> FastAPI:
+    """``direct_stop()`` sends zero velocity straight to every robot and returns the time
+    it took in milliseconds (E-STOP fast path); ``demo.emergency_stop`` is the latched path."""
     app = FastAPI(title="LivingMap Command Post")
     web = _dashboard_dir()
+    mode = ui_mode if ui_mode in UI_MODES else ui_mode_from_env()
+    operations = mode == "operations"
+
+    def simulation_only(what: str) -> None:
+        if operations:
+            raise HTTPException(403, f"{what} is a simulation control, disabled in operations mode")
+
+    @app.get("/api/config")
+    def config():
+        return {"ui_mode": mode}
     if web:
         app.mount("/static", StaticFiles(directory=str(web)), name="static")
 
@@ -85,6 +110,8 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     @app.get("/harness")
     def harness():
         """Simulation harness view: scenario setup, fault injection and link control."""
+        if operations:
+            return JSONResponse({"detail": "The simulation harness is disabled in operations mode"}, status_code=404)
         if web:
             return FileResponse(str(web / "index.html"))
         return JSONResponse({"service": "LivingMap simulation harness", "dashboard": "assets not found"},
@@ -92,6 +119,7 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
 
     @app.post("/api/harness/link")
     def harness_link(payload: LinkRequest):
+        simulation_only("Satellite link control")
         if set_link is None:
             raise HTTPException(503, "Link control unavailable")
         if not set_link(payload.up, payload.restore_after_s):
@@ -114,29 +142,43 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     def emergency_stop(payload: EStopRequest = EStopRequest()):
         """Latch or release the emergency stop.
 
-        The command post has no direct line to any robot: the stop travels over
-        the long-distance link to the gateway, which broadcasts it on the mine
-        radio. This endpoint therefore answers 202 (sent), never "robots
-        stopped". The gateway's acknowledgement - naming the robots in radio
-        reach - arrives in ``demo_control.estop`` of the live state.
+        Two paths (handbook Handshake 1, both options): when available, zero
+        velocity goes straight to every robot's ``cmd_vel`` before this returns
+        (Task 4.4's 50 ms target), and the latched stop goes through the gateway
+        uplink, which broadcasts ``/robot_estop`` so robots cancel their goals and
+        stay stopped. The answer is 202: which robots actually heard the latched
+        stop arrives later in ``demo_control.estop``.
         """
         if demo is None:
             raise HTTPException(503, "Emergency stop unavailable: no command channel to the gateway")
+        direct_ms = None
+        if payload.engaged and direct_stop is not None:
+            try:
+                direct_ms = float(direct_stop())
+            except Exception as exc:  # the latched path must still go out
+                demo.note(f"WARNING: direct zero-velocity command failed: {exc}")
         try:
             request_id = demo.emergency_stop(payload.engaged, payload.reason)
         except DemoError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return {
-            "accepted": True, "engaged": payload.engaged, "request_id": request_id,
-            "message": ("E-STOP sent through the gateway uplink; waiting for confirmation of which robots heard it"
-                        if payload.engaged else
-                        "E-STOP release sent. Nothing resumes by itself: re-brief robots explicitly."),
-        }
+        if direct_ms is not None:
+            demo.note(f"Zero velocity sent directly to every robot's cmd_vel in {direct_ms:.1f} ms")
+        if not payload.engaged:
+            message = "E-STOP release sent. Robots that heard the stop stay put: re-brief them explicitly."
+        elif direct_ms is not None:
+            message = (f"Zero velocity sent directly to all robots ({direct_ms:.1f} ms); latched stop sent "
+                       "through the gateway, waiting for confirmation of which robots heard it")
+        else:
+            message = "E-STOP sent through the gateway uplink; waiting for confirmation of which robots heard it"
+        return {"accepted": True, "engaged": payload.engaged, "request_id": request_id,
+                "direct_stop_ms": None if direct_ms is None else round(direct_ms, 2), "message": message}
 
     @app.post("/api/demo")
     def demo_action(payload: DemoRequest):
         if demo is None:
             raise HTTPException(503, "Demo controller unavailable")
+        if payload.action in SIMULATION_ACTIONS:
+            simulation_only(payload.action.replace("_", " ").capitalize())
         try:
             demo.request(payload.action, outcome=payload.outcome, beacon_id=payload.beacon_id)
         except DemoError as exc:
@@ -145,6 +187,7 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
 
     @app.post("/api/demo/restart")
     def restart_demo(payload: RestartRequest):
+        simulation_only("Simulation restart")
         if restart is None:
             raise HTTPException(409, "Demo restart unavailable")
         try:

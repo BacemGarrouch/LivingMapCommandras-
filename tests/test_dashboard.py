@@ -97,3 +97,41 @@ def test_jury_mission_report_exporter_elements_and_sections():
 
     # 3. Print preview trigger is wired
     assert "print()" in js
+
+
+def test_operations_mode_refuses_simulation_controls_but_keeps_operator_commands():
+    """Handbook Task 4.1: no simulation controls on the operator interface."""
+    import asyncio
+    import httpx
+    from living_map_command_post.demo import DemoController
+    state = CommandPostState()
+    state.replace({"robots": {"writer": {"state": "PAUSED"}, "executor": {"state": "READY"}},
+                   "memories": [], "demo": {}})
+    sent = []
+    app = create_app(state, lambda payload: True, DemoController(state, sent.append),
+                     restart=lambda *a: True, set_link=lambda *a: True, ui_mode="operations")
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/api/config")).json() == {"ui_mode": "operations"}
+            assert (await client.get("/harness")).status_code == 404
+            assert (await client.post("/api/harness/link", json={"up": False})).status_code == 403
+            assert (await client.post("/api/demo/restart", json={})).status_code == 403
+            for action in ("full_demo", "fail_writer", "stuck_writer", "destroy_beacon", "cancel_auto"):
+                assert (await client.post("/api/demo", json={"action": action})).status_code == 403, action
+            assert (await client.post("/api/demo", json={"action": "start"})).status_code == 200
+            assert (await client.post("/api/estop", json={})).status_code == 202
+    asyncio.run(exercise())
+    assert [p.get("action", p.get("kind")) for p in sent] == ["start", "estop"]
+
+
+def test_demo_mode_is_the_default_and_marks_simulation_controls():
+    from living_map_command_post.web import _dashboard_dir
+    html = (_dashboard_dir() / "index.html").read_text(encoding="utf-8")
+    for marker in ('href="/harness"', 'id="outcome-seg"', 'id="full-demo"'):
+        line = next(l for l in html.splitlines() if marker in l)
+        assert "demo-only" in line, marker
+    import os
+    os.environ.pop("LIVING_MAP_UI_MODE", None)
+    from living_map_command_post.web import ui_mode_from_env
+    assert ui_mode_from_env() == "demo"

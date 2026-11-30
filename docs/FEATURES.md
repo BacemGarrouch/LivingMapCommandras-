@@ -105,7 +105,8 @@
 | Fleet orchestration | P1 | Fire-before-victims priority; rescue not dispatched before firebot confirms return |
 | Mission dispatch | P1 | UUID request IDs with deduplication |
 | Return home action | Unified | `return_home` in DemoRequest; validation in demo.py; tick handler transitions EXPLORING to return |
-| Emergency stop | Revised | Latched E-STOP sent over the uplink with retries; gateway broadcasts it on the mine radio and acknowledges which robots heard it; robots cancel Nav2 goals and report E_STOPPED; no auto-resume (replaces P2's direct cmd_vel publisher) |
+| Emergency stop | Revised | Both handbook options: direct zero `Twist` on each `cmd_vel` before the HTTP answer, streamed while engaged; plus a latched stop over the uplink that the gateway broadcasts on `/robot_estop`, acknowledging which robots heard it; robots cancel Nav2 goals and report E_STOPPED |
+| Operations mode | Added | `LIVING_MAP_UI_MODE=operations` hides and refuses simulation controls (handbook Task 4.1) |
 | Snapshot viewer | P2 | `living_map_command_post.web --snapshot FILE` serves a recorded gateway snapshot (static) |
 | Standalone simulation | Added | `tools/standalone.py`: full operator workflow without ROS on the project's own protocol, mesh, gateway, link and command-post code |
 | FastAPI web server | P1 | create_app() with routes for state, mission, demo, harness, estop |

@@ -100,9 +100,17 @@ class Runtime:
                 if robot_id in robots and health == LOST:
                     robots[robot_id]["comms"] = "COMMUNICATION_LOST"
 
+    def direct_stop(self) -> float:
+        """E-STOP fast path: zero velocity to every robot now; returns the time taken in ms."""
+        start = time.perf_counter()
+        with self.sim.lock:
+            self.sim.direct_hold = True
+        return (time.perf_counter() - start) * 1000.0
+
     def step(self, dt: float = TICK_S) -> None:
         sim, demo = self.sim, self.demo
         with sim.lock:
+            sim.direct_hold = bool(demo.estop)   # the stream stops when the operator releases
             sim.step(dt)
         self._apply_watchdog()
         demo.tick()
@@ -175,9 +183,9 @@ class Runtime:
                        f"Harness: satellite link cut{f' for {restore_after_s:.0f} s' if restore_after_s else ''}")
         return True
 
-    def app(self):
+    def app(self, ui_mode: str | None = None):
         return create_app(self.state, self.request_mission, _Proxy(lambda: self.demo), self.restart,
-                          self.scenario, self.set_link)
+                          self.scenario, self.set_link, direct_stop=self.direct_stop, ui_mode=ui_mode)
 
 
 def main(argv=None) -> None:
@@ -185,6 +193,8 @@ def main(argv=None) -> None:
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--speed", choices=sorted(SPEEDS), default="normal", help="robot speed")
+    parser.add_argument("--ui-mode", choices=["demo", "operations"], default=None,
+                        help="operations hides and refuses simulation controls (default: $LIVING_MAP_UI_MODE or demo)")
     parser.add_argument("--time-scale", type=float, default=1.0,
                         help="run the whole simulation this many times faster than real time")
     args = parser.parse_args(argv)
@@ -193,7 +203,7 @@ def main(argv=None) -> None:
     from living_map_command_post.web import bind_address
     host, port = args.host or bind_address()[0], args.port or bind_address()[1]
     print(f"LivingMap standalone simulation: open http://{host}:{port}  (harness: /harness)", flush=True)
-    serve(runtime.app(), host, port, log_level="warning")
+    serve(runtime.app(args.ui_mode), host, port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 fleet:
   firebot:
-    model: fire robot
+    model: FireBot
     capabilities: [4]
     role: extinguish fires
   executor:
-    model: rescue robot
+    model: RescueBot
     capabilities: [1]
     role: reach and assist victims
 mission_types: [4, 1]
