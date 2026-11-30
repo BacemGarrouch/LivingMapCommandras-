@@ -7,8 +7,8 @@
 
 | Metric | Value |
 |---|---|
-| Collected | 198 |
-| Passed | 197 |
+| Collected | 200 |
+| Passed | 199 |
 | Skipped | 1 (`test_ros_serialization.py`: needs `rclpy`) |
 | Failed | 0 |
 | Duration | ~20 s (the standalone end-to-end missions take most of it) |
@@ -38,7 +38,7 @@ Reproduce with `python3 -m pytest -q` from the repository root, after
 
 | File | Tests | Coverage |
 |---|---:|---|
-| `test_protocol.py` | 10 | 33-byte frame round trip, CRC corruption, range/version validation, resolve-only updates |
+| `test_protocol.py` | 11 | 33-byte frame round trip, CRC corruption, range/version validation, resolve-only updates |
 | `test_aging.py` | 7 | Per-event freshness boundaries, TTL can shorten but not extend policy |
 | `test_placement.py` | 8 | Corridor/junction/dead-end classification, policy priorities, budget, relay separation |
 | `test_store_resilience.py` | 2 | Persistence with backup recovery, quarantine of a corrupt primary |
@@ -67,7 +67,7 @@ Reproduce with `python3 -m pytest -q` from the repository root, after
 | `test_command_post_state.py` | 6 | Stale-snapshot rejection, map retention, fleet configuration |
 | `test_scenario.py` | 11 | Event placement validation, scenario freshness |
 | `test_dashboard.py` | 6 | Routes, assets, harness separation, E-STOP 202/409/503 semantics, report elements |
-| `test_standalone_sim.py` | 9 | Full demo for each Writer outcome (destroyed, stuck, returns); severity order and keep-out clearance; E-STOP freezes robots and never resumes; link outage; destroyed beacon; brief refused away from the entrance; standalone app endpoints |
+| `test_standalone_sim.py` | 10 | Full demo for each Writer outcome (destroyed, stuck, returns); severity order and keep-out clearance; E-STOP freezes robots and never resumes; link outage; destroyed beacon; brief refused away from the entrance; standalone app endpoints |
 | `test_integration_flow.py` | 1 | Event → beacon → radio → gateway → executor information path |
 | `test_runtime_integration_guards.py` | 4 | Namespaced Nav2 plugins, byte payloads, declared dependencies |
 | `test_robot_models.py` | 4 | Robot model structure |

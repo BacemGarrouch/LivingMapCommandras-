@@ -140,3 +140,25 @@ def test_standalone_app_serves_dashboard_and_scenario():
     asyncio.run(exercise())
     assert rt.sim.speed_name == "fast"
     assert math.isclose(rt.sim.t, 0.0)
+
+
+def test_handbook_command_team_mechanisms_are_used_without_ros():
+    """Tasks 2.4 (15 s watchdog), 2.6 (one brief per request_id), 2.7 (fleet.yaml)."""
+    import yaml
+    from pathlib import Path
+    rt = started("destroyed")
+    fleet_yaml = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/fleet.yaml").read_text())
+    assert set(rt.demo.fleet) == set(fleet_yaml["fleet"])
+    assert rt.demo.mission_types == fleet_yaml["mission_types"]
+
+    assert run_until(rt, lambda: rt.state.snapshot()["robots"].get("writer", {}).get("state") == "FAILED")
+    assert run_until(rt, lambda: rt.state.snapshot()["robots"]["writer"].get("comms") == "COMMUNICATION_LOST", 25)
+
+    victim = next(m for m in rt.state.snapshot()["memories"] if m["event_type"] == 1)
+    briefs = []
+    original = rt.sim.executors["executor"].brief
+    rt.sim.executors["executor"].brief = lambda *a: (briefs.append(a), original(*a))
+    for _ in range(3):  # the operator double-clicks; the browser retries
+        rt.request_mission({"robot_id": "executor", "target_beacon_id": victim["beacon_id"], "request_id": "same"})
+    run_until(rt, lambda: False, 30)
+    assert len(briefs) == 1

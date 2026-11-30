@@ -39,6 +39,7 @@ from living_map_beacons.protocol import (FLAG_ENTRANCE, FLAG_RESOLVED, FLAG_STAN
                                          decode, encode, guidance, place_flags, resolve_update, roles,
                                          target_position)
 from living_map_executor.policy import keepout_radius
+from living_map_gateway.dedup import DedupCache
 from living_map_gateway.estop import estop_delivery
 from living_map_gateway.forward import LatestSnapshotForwarder
 from living_map_gateway.map_codec import coarse_runs
@@ -176,6 +177,7 @@ class Simulation:
         self.gw = GatewayState(clock=self.now)
         self.gw.update_network(long_distance_link="ONLINE", mode="standalone simulation (no ROS)")
         self.raw_frames: dict[int, tuple[int, bytes]] = {}
+        self.dedup = DedupCache()   # the gateway's own fixed-size LRU (handbook Task 1.4)
         self.gw_map: G.Grid | None = None
         self.gw_map_at: float | None = None
         self.sent_map_version = None
@@ -300,11 +302,12 @@ class Simulation:
             self.gw.record_packet_drop()
             return
         previous = self.raw_frames.get(packet.beacon_id)
+        if previous is None or packet.sequence >= previous[0]:
+            self.raw_frames[packet.beacon_id] = (packet.sequence, frame)
+        if not self.dedup.accept((packet.mission_id, packet.beacon_id, packet.sequence)):
+            return  # the same advertisement relayed again
         if previous is not None and packet.sequence < previous[0]:
-            return
-        if previous is not None and packet.sequence == previous[0]:
-            return  # duplicate advertisement
-        self.raw_frames[packet.beacon_id] = (packet.sequence, frame)
+            return  # an older copy relayed late must not roll a memory back
         self.gw.record_packet_received()
         self.gw.upsert_memory(packet.mission_id, packet.beacon_id, memory_from_packet(packet, self.anchor, self.now()))
 

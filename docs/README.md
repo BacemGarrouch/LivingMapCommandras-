@@ -17,7 +17,8 @@ These documents describe the merged system specifically:
 | [Merged features list](FEATURES.md) | Complete feature catalogue with source attribution (P1/P2/P3/Unified) |
 | [Conflict resolution log](CONFLICT_RESOLUTION.md) | Every deliberate merge decision with rationale |
 | [Limitations](LIMITATIONS.md) | Simulation scope, communication model limits, fleet constraints, future work |
-| [Test report](TEST_REPORT.md) | 197 passing, 1 skipped without ROS; what is and is not covered |
+| [Handbook alignment](HANDBOOK_ALIGNMENT.md) | Check against the original repo and the command team handbook |
+| [Test report](TEST_REPORT.md) | 199 passing, 1 skipped without ROS; what is and is not covered |
 | [Demonstration procedure](DEMONSTRATION.md) | Step-by-step demo guide (full sim, headless, standalone simulation) |
 
 ## Original technical documents

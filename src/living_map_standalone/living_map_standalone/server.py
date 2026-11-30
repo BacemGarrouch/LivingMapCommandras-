@@ -16,11 +16,15 @@ from pathlib import Path
 from living_map_command_post.demo import DemoController, select_target
 from living_map_command_post.scenario import validate_positions
 from living_map_command_post.state import CommandPostState
+from living_map_command_post.watchdog import LOST, RobotWatchdog
 from living_map_command_post.web import create_app, serve
 
 from .world import SPEEDS, Simulation, repo_root
 
 TICK_S = 0.1
+# Same retry pattern as the ROS command post (handbook Task 2.6): 8 s x 5.
+MISSION_RETRY_S, MISSION_ATTEMPTS = 8.0, 5
+WATCHDOG_TIMEOUT_S = 15.0   # handbook Task 2.4
 
 
 class _Proxy:
@@ -51,14 +55,24 @@ class Runtime:
     # -- lifecycle ----------------------------------------------------------
     def reset(self, mode: str = "autonomous", speed: str = "normal", events: list[dict] | None = None) -> None:
         sim = Simulation(self.root, events=events, speed=speed)
-        sim.downlink = self.state.replace
+        sim.downlink = self._on_snapshot
+        # Fleet and mission priorities come from config/fleet.yaml, as in the ROS node (Task 2.7).
+        import yaml
+        fleet_file = self.root / "config/fleet.yaml"
+        fleet_config = (yaml.safe_load(fleet_file.read_text()) or {}) if fleet_file.is_file() else {}
+        self.watchdog = RobotWatchdog(WATCHDOG_TIMEOUT_S, clock=lambda: sim.t)
+        for robot_id in ("writer", "executor", "firebot"):
+            self.watchdog.register(robot_id)
+        self.pending_missions: dict[str, dict] = {}
+        self.sent_mission_ids: set[str] = set()
         fresh = CommandPostState()
         with self.state._lock:   # the web app holds this object: reset its content in place
             self.state._snapshot = fresh._snapshot
             self.state.received_at = None
         # The controller's timeouts count simulated seconds, so they hold at any time scale.
         demo = DemoController(self.state, self._uplink, mode, clock=lambda: sim.t, speed=speed, min_gas_hazards=sum(
-            1 for e in sim.events if e.type == "GAS_HAZARD"))
+            1 for e in sim.events if e.type == "GAS_HAZARD"), fleet=fleet_config.get("fleet"),
+            mission_types=fleet_config.get("mission_types"))
         if mode == "guided":
             demo.note("Guided mode only changes the ROS Writer; the standalone Writer always explores by frontiers")
         demo.note("STANDALONE SIMULATION: no ROS, Gazebo or Nav2. Robots follow grid paths with ideal localisation; "
@@ -71,11 +85,38 @@ class Runtime:
         with sim.lock:
             sim.uplink(payload)
 
+    def _on_snapshot(self, payload: dict) -> None:
+        """Command-post intake, mirroring CommandPost.on_snapshot in node.py."""
+        if self.state.replace(payload):
+            for robot_id, robot in payload.get("robots", {}).items():
+                if robot.get("comms") == "LIVE":
+                    self.watchdog.report(robot_id)
+        self._apply_watchdog()
+
+    def _apply_watchdog(self) -> None:
+        with self.state._lock:
+            robots = self.state._snapshot.get("robots", {})
+            for robot_id, health in self.watchdog.check().items():
+                if robot_id in robots and health == LOST:
+                    robots[robot_id]["comms"] = "COMMUNICATION_LOST"
+
     def step(self, dt: float = TICK_S) -> None:
         sim, demo = self.sim, self.demo
         with sim.lock:
             sim.step(dt)
+        self._apply_watchdog()
         demo.tick()
+        if demo.estop:
+            self.pending_missions.clear()
+        for request_id, pending in list(self.pending_missions.items()):
+            if sim.t < pending["next_try"]:
+                continue
+            if pending["attempts"] >= MISSION_ATTEMPTS:
+                self.pending_missions.pop(request_id, None)
+                continue
+            pending["attempts"] += 1
+            pending["next_try"] = sim.t + MISSION_RETRY_S
+            self._uplink(pending["payload"])
 
     def start(self) -> None:
         def loop():
@@ -98,6 +139,8 @@ class Runtime:
     def request_mission(self, payload: dict) -> bool:
         payload = dict(payload)
         payload.setdefault("request_id", uuid.uuid4().hex)
+        if payload["request_id"] in self.sent_mission_ids:
+            return True
         if not payload.get("target_beacon_id"):
             target = select_target(self.state.snapshot(), int(payload.get("target_type", 1)),
                                    int(payload.get("mission_id", 1)))
@@ -106,6 +149,9 @@ class Runtime:
             payload["target_beacon_id"] = int(target["beacon_id"])
         payload.pop("target_type", None)
         self._uplink(payload)
+        self.sent_mission_ids.add(payload["request_id"])
+        self.pending_missions[payload["request_id"]] = {"payload": payload, "attempts": 1,
+                                                        "next_try": self.sim.t + MISSION_RETRY_S}
         self.state.mark_mission_sent(int(payload.get("mission_id", 1)))
         return True
 

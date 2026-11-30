@@ -89,7 +89,11 @@ def test_jury_mission_report_exporter_elements_and_sections():
     # - Hazard avoidance verification
     assert "Hazard Avoidance Verification" in js
     # - Confirmation that all robots safely returned to the entrance
-    assert "safely returned to the entrance" in js or "Safely Returned to Entrance" in js
+    assert "Confirmation that All Robots Safely Returned to Entrance" in js
+    # The report must never pre-fill results the data does not show.
+    for fabricated in ("100% Avoidance Verified", "ZERO BREACHES CONFIRMED", "check-box checked",
+                       "Fleet Return Confirmed"):
+        assert fabricated not in js
 
     # 3. Print preview trigger is wired
     assert "print()" in js

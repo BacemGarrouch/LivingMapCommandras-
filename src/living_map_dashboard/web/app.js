@@ -930,17 +930,10 @@ for (const b of document.querySelectorAll('[data-filter]')) {
   });
 }
 
-/* ---------- Jury Mission Report ----------
-   Generates a clean, professional, printable summary report for IEEE RAS jury
-   evaluation showing:
-   1. Mission duration
-   2. Beacons detected vs. resolved
-   3. Hazard avoidance verification (2.0m Gas / 1.8m Fire / 0.7m Blocked)
-   4. Confirmation that all robots safely returned to the entrance datum (0,0)
-   Definition of Done: Clicking the button opens the browser print preview
-   displaying the cleanly styled report.                                      */
-/* ---------- Mission report ----------
-   A printable evidence summary built ONLY from the telemetry the command post
+/* ---------- Mission report (handbook Task 4.5) ----------
+   The four handbook deliverables: mission duration, beacons detected vs.
+   resolved, hazard avoidance verification, confirmation that all robots
+   safely returned to the entrance. A printable evidence summary built ONLY from the telemetry the command post
    received. Nothing is asserted that the data does not show: hazard clearance is
    measured from the robots' reported trails, returns come from the robots'
    own at_entrance / return_failed reports, and the jury verdict is left blank. */
@@ -1222,7 +1215,8 @@ function buildMissionReportHTML() {
     </div>
 
     <div class="section-card">
-      <div class="section-title"><div><span class="section-num">4</span>Robots Returned to the Entrance</div></div>
+      <div class="section-title"><div><span class="section-num">4</span>Confirmation that All Robots Safely Returned to Entrance</div>
+        <span class="section-badge" style="${returned === rescueReturns.length && rescueReturns.length ? '' : 'background:#fef3c7;color:#b45309'}">${rescueReturns.length ? `${returned}/${rescueReturns.length} CONFIRMED` : 'NO ROBOT DISPATCHED'}</span></div>
       <p class="note">Return status is each robot's own report (at_entrance / return_failed), relayed through the mesh and gateway.</p>
       <table class="report-table">
         <thead><tr><th>Robot</th><th>Role</th><th>Last state</th><th>Last position (map)</th><th>Battery</th><th>Entrance</th></tr></thead>

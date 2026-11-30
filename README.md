@@ -121,7 +121,7 @@ Recorded scenarios have one gas hazard; the current default has two and waits fo
 both before automatically ending the Writer's sortie. See the
 [evidence notes](docs/results/README.md) for scenario boundaries.
 
-**197 automated tests pass** (1 skipped without ROS; 30 November 2026). Besides unit tests for
+**199 automated tests pass** (1 skipped without ROS; 30 November 2026). Besides unit tests for
 encoding, aging, placement, persistence, RF/mesh, GPS, policies, fleet tracking, transport and the
 web API, the suite now runs **complete missions end to end** — every Writer outcome, E-STOP, link
 outage, beacon loss — through the real command post against the standalone simulator. Nothing in
