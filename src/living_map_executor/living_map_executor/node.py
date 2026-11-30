@@ -11,9 +11,10 @@ from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from nav_msgs.msg import OccupancyGrid
+from geometry_msgs.msg import Twist
 from std_msgs.msg import ByteMultiArray, String, UInt16
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -116,6 +117,8 @@ class Executor(Node):
         self._edge_ok = None
         self.goal_retries = 0
         self.next_retry_at = 0.0
+        # Emergency stop heard over the radio: latched until the operator releases it.
+        self.estopped = False
 
         # Telemetry goes to the Executor's radio; the mesh decides if it gets out.
         self.status_pub = self.create_publisher(RobotStatus, f"inside/{rid}_status", 10)
@@ -127,6 +130,7 @@ class Executor(Node):
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
         )
         self.nav = ActionClient(self, NavigateToPose, f"/{rid}/navigate_to_pose")
+        self.cmd_pub = self.create_publisher(Twist, f"/{rid}/cmd_vel", 10)
         # Mission action and write-back state.
         self.phase = ""
         self.targets: list[int] = []
@@ -145,7 +149,43 @@ class Executor(Node):
         self.create_subscription(MissionBrief, "inside/mission_brief", self.on_brief, 10)
         self.create_subscription(BeaconSeedBatch, f"inside/{rid}_seed_batch", self.on_seed_batch, 10)
         self.create_subscription(ByteMultiArray, f"{rid}/rf_rx", self.on_live_packet, 20)
+        # Handbook Handshake 1 option (b): shared latched stop topic.
+        self.create_subscription(String, "/robot_estop", self.on_estop,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                            reliability=ReliabilityPolicy.RELIABLE))
         self.create_timer(0.5, self.tick)
+
+    # -- emergency stop ---------------------------------------------------
+    def on_estop(self, msg: String) -> None:
+        """Obey an E-STOP broadcast that names this robot. Never resumes by itself."""
+        try:
+            data = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(data, dict) or self.robot_id not in (data.get("robots") or []):
+            return
+        engaged = bool(data.get("engaged"))
+        if engaged == self.estopped:
+            return
+        self.estopped = engaged
+        if not engaged:
+            self.get_logger().warning("E-STOP released; holding position until a new brief")
+            return
+        for handle in (self.goal_handle, self.home_handle):
+            if handle is not None:
+                handle.cancel_goal_async()
+        self.active = False
+        self.route.clear()
+        self.route_labels = []
+        self.current_goal = None
+        self.pending_write = None
+        self.phase = ""
+        if self.homing == "returning to the entrance to clear the tunnels":
+            self.homing = "return to the entrance halted by emergency stop"
+        if self.mission is not None and not self.complete and not self.failed:
+            self._fail("halted by emergency stop")
+        self.cmd_pub.publish(Twist())
+        self.get_logger().error("E-STOP: navigation cancelled, motors commanded to zero")
 
     # -- inherited map ----------------------------------------------------
     def _prepare_inherited_map(self) -> bool:
@@ -371,6 +411,9 @@ class Executor(Node):
     def on_brief(self, msg: MissionBrief) -> None:
         if msg.robot_id and msg.robot_id != self.robot_id:
             return  # Routed to another robot of the fleet.
+        if self.estopped:
+            self.get_logger().error("Brief ignored: emergency stop is engaged")
+            return
         self.mission = msg
         self.targets = [int(t) for t in msg.target_beacon_ids] or [int(msg.target_beacon_id)]
         self.target_index = 0
@@ -475,7 +518,8 @@ class Executor(Node):
 
     def maybe_plan(self) -> None:
         if (
-            self.mission is None
+            self.estopped
+            or self.mission is None
             or self.pose is None
             or not self._seed_ready()
             or self.active
@@ -635,7 +679,7 @@ class Executor(Node):
 
     # -- execution --------------------------------------------------------
     def _next_goal(self) -> None:
-        if self.active or self.failed or self.complete or self.phase:
+        if self.estopped or self.active or self.failed or self.complete or self.phase:
             return
 
         if not self.route:
@@ -693,7 +737,7 @@ class Executor(Node):
     def _goal_done(self, future) -> None:
         self.active = False
         self.goal_handle = None
-        if self.phase or self.complete:
+        if self.estopped or self.phase or self.complete:
             return  # Arrived by proximity (goal cancelled) or the mission is already over.
         try:
             result = future.result()
@@ -864,7 +908,7 @@ class Executor(Node):
         self._check_target_completion()
 
     def _drive_home(self) -> None:
-        if not self.nav.server_is_ready():
+        if self.estopped or not self.nav.server_is_ready():
             return
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = "map"
@@ -958,6 +1002,8 @@ class Executor(Node):
             parts.append(self.failure_reason)
         if self.seed_ready_mission_id is None:
             parts.append("awaiting brief")
+        if self.estopped:
+            parts.insert(0, "EMERGENCY STOP engaged")
         return "; ".join(parts)
 
     def tick(self) -> None:
@@ -972,6 +1018,8 @@ class Executor(Node):
             self._prepare_inherited_map()
         if self.pose is not None and self.home is None:
             self.home = self.pose  # where the robot waits at the entrance
+        if self.estopped:
+            self.cmd_pub.publish(Twist())  # belt and braces while latched
         if self.phase and not self.failed:
             self._advance_action()
         self._arrive_if_close()
@@ -980,7 +1028,9 @@ class Executor(Node):
 
         status = RobotStatus()
         status.robot_id = self.robot_id
-        if self.complete:
+        if self.estopped:
+            status.state = "E_STOPPED"
+        elif self.complete:
             status.state = "MISSION_COMPLETE"
         elif self.failed:
             status.state = "MISSION_FAILED"
@@ -1000,9 +1050,15 @@ class Executor(Node):
             status.pose.pose.orientation.w = 1.0
         status.detail = self._detail()[:240]
         status.battery_percent = float(self.battery.level)
+        status.at_entrance = self.homing == "back at the entrance" or (
+            self.mission is None and self.home is not None and self.pose is not None
+            and math.dist(self.pose, self.home) <= float(self.get_parameter("home_tolerance_m").value)
+        )
+        status.return_failed = self.homing == "could not get back to the entrance"
         self.status_pub.publish(status)
 
-        if self.mission is not None and not self.active and not self.complete and not self.failed and not self.phase:
+        if (self.mission is not None and not self.estopped and not self.active and not self.complete
+                and not self.failed and not self.phase):
             self.maybe_plan()
 
 

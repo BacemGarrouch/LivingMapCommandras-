@@ -111,3 +111,12 @@ def test_place_type_from_openings():
     assert [place_flags(n) for n in (0, 1, 2, 3, 4)] == [0, FLAG_DEAD_END, FLAG_CORRIDOR, FLAG_JUNCTION, FLAG_JUNCTION]
     packet = decode(encode(BeaconPacket(flags=FLAG_CORRIDOR | FLAG_STANDOFF, event_type=4)))
     assert roles(packet.flags) == ["STANDOFF", "CORRIDOR"]
+
+
+def test_handbook_task_3_5_standoff_vector():
+    """Handbook DoD: a beacon at (10, 5) with a 2 m standoff at 0 deg targets (12, 5)."""
+    from living_map_beacons.protocol import FLAG_STANDOFF, BeaconPacket, decode, encode, target_position
+    packet = decode(encode(BeaconPacket(flags=FLAG_STANDOFF, beacon_id=1, x_m=10.0, y_m=5.0,
+                                        bearing_rad=0.0, range_m=2.0, event_type=4)))
+    x, y = target_position(packet)
+    assert x == pytest.approx(12.0, abs=0.01) and y == pytest.approx(5.0, abs=0.01)

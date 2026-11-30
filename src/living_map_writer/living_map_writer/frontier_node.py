@@ -101,9 +101,9 @@ class FrontierExplorer(Node):
 
     def on_return_request(self, msg: Bool) -> None:
         if msg.data and self.sortie.phase == "EXPLORING":
-            self.sortie.start_return("battery reserve reached")
-            self._cancel("battery reserve reached; heading home")
-            self.get_logger().warning("Battery reserve reached: returning to the entrance")
+            self.sortie.start_return("return requested")
+            self._cancel("return requested; heading home")
+            self.get_logger().warning("Return requested (battery reserve or operator recall): returning to the entrance")
 
     def _publish_state(self) -> None:
         if self.failed:

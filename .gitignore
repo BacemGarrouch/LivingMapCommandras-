@@ -21,7 +21,9 @@ runtime/*
 !/docs/diagrams/beacon_frame.png
 /scripts/run_navigation.sh
 
+# Editor/merge leftovers and Python packaging output
 *.bak
 *.before_*
 *.egg-info/
+.ruff_cache/
 mineapp.js

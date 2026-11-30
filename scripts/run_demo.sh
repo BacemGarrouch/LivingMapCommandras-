@@ -6,7 +6,7 @@ if [[ ! -f install/_local_setup_util_sh.py ]]; then
   ./scripts/build.sh
   source "$(dirname "$0")/_env.sh"
 fi
-command -v ros2 >/dev/null || { echo "ROS 2 Jazzy required. For core validation here run: ./tools/headless_demo.py"; exit 2; }
+command -v ros2 >/dev/null || { echo "ROS 2 Jazzy required. Without ROS, run ./scripts/run_standalone.sh (browser demo) or ./tools/headless_demo.py"; exit 2; }
 mkdir -p runtime
 # VMware shared-memory locks can survive an interrupted Fast DDS process and
 # prevent reliable discovery on the next judge run. The demo is entirely local,

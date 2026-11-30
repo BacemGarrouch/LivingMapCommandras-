@@ -9,14 +9,15 @@ from collections.abc import Callable
 class GatewayState:
     """Thread-safe state shared between ROS callbacks and the HTTP server."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
         self.lock = threading.RLock()
         self.memories: dict[tuple[int, int], dict] = {}
         self.robots: dict[str, dict] = {}
         self.mission: dict = {"status": "IDLE"}
         self.missions: dict[str, dict] = {}
         self.network: dict = {"gateway": "ONLINE", "packets_received": 0, "packets_dropped": 0}
-        self.started = time.time()
+        self.started = clock()
         self.demo = {}
         self.live_map = None
         self.mesh: dict = {}
@@ -31,8 +32,8 @@ class GatewayState:
                 "mission": copy.deepcopy(self.mission),
                 "missions": copy.deepcopy(self.missions),
                 "network": copy.deepcopy(self.network),
-                "elapsed_s": time.time() - self.started,
-                "generated_at": time.time(),
+                "elapsed_s": self._clock() - self.started,
+                "generated_at": self._clock(),
                 "demo": copy.deepcopy(self.demo),
                 "map": copy.deepcopy(self.live_map),
                 "mesh": copy.deepcopy(self.mesh),
@@ -156,7 +157,7 @@ class GatewayState:
             self.mission = copy.deepcopy(mission)
 
     def age_memories(self, scale: float, classify: Callable[[float, int, int], str]) -> None:
-        now = time.time()
+        now = self._clock()
         with self.lock:
             for memory in self.memories.values():
                 age_s = max(0.0, now - float(memory["written_at"])) * scale

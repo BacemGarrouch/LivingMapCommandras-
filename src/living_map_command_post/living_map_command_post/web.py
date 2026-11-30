@@ -3,23 +3,23 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import uuid
 from pathlib import Path
-from typing import Callable, List, Literal
+from typing import List, Literal
 
-from fastapi import FastAPI, WebSocket, HTTPException
-
-
-
-from .demo import DemoError
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from .demo import DemoError
 
 
 class MissionRequest(BaseModel):
     """WHO goes and WHAT the objective is. The robot decides HOW."""
 
     mission_id: int = Field(default=1, ge=1, le=65535)
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
     robot_id: str = Field(default="executor", min_length=1, max_length=32)
     # A specific memory to reach; when omitted the command post picks the most
     # urgent live memory of ``target_type``.
@@ -30,7 +30,7 @@ class MissionRequest(BaseModel):
 
 class DemoRequest(BaseModel):
     action: Literal["full_demo", "start", "pause", "fail_writer", "stuck_writer", "destroy_beacon",
-                "dispatch", "cancel_auto", "return_home"]
+                    "dispatch", "cancel_auto", "return_home"]
     outcome: Literal["destroyed", "stuck", "return"] | None = None
     beacon_id: int | None = Field(default=None, ge=1, le=65535)
 
@@ -53,8 +53,21 @@ class RestartRequest(BaseModel):
 
 
 class EStopRequest(BaseModel):
-    """Optional payload for the emergency-stop endpoint (all fields are informational)."""
+    """Engage (default) or release the latched emergency stop."""
+    engaged: bool = True
     reason: str = Field(default="Operator emergency stop", max_length=256)
+
+
+# Handbook Task 4.1: the operator page of the physical phase carries no simulation
+# controls. "demo" (default) keeps the Phase 1 jury demo; "operations" hides them in
+# the browser and refuses them here, so the switch is not only cosmetic.
+UI_MODES = ("demo", "operations")
+SIMULATION_ACTIONS = {"full_demo", "cancel_auto", "fail_writer", "stuck_writer", "destroy_beacon"}
+
+
+def ui_mode_from_env() -> str:
+    mode = os.environ.get("LIVING_MAP_UI_MODE", "demo").strip().lower()
+    return mode if mode in UI_MODES else "demo"
 
 
 def _dashboard_dir() -> Path | None:
@@ -70,9 +83,21 @@ def _dashboard_dir() -> Path | None:
 
 
 def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None,
-               send_estop: Callable[[], None] | None = None) -> FastAPI:
+               direct_stop=None, ui_mode: str | None = None) -> FastAPI:
+    """``direct_stop()`` sends zero velocity straight to every robot and returns the time
+    it took in milliseconds (E-STOP fast path); ``demo.emergency_stop`` is the latched path."""
     app = FastAPI(title="LivingMap Command Post")
     web = _dashboard_dir()
+    mode = ui_mode if ui_mode in UI_MODES else ui_mode_from_env()
+    operations = mode == "operations"
+
+    def simulation_only(what: str) -> None:
+        if operations:
+            raise HTTPException(403, f"{what} is a simulation control, disabled in operations mode")
+
+    @app.get("/api/config")
+    def config():
+        return {"ui_mode": mode}
     if web:
         app.mount("/static", StaticFiles(directory=str(web)), name="static")
 
@@ -85,6 +110,8 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     @app.get("/harness")
     def harness():
         """Simulation harness view: scenario setup, fault injection and link control."""
+        if operations:
+            return JSONResponse({"detail": "The simulation harness is disabled in operations mode"}, status_code=404)
         if web:
             return FileResponse(str(web / "index.html"))
         return JSONResponse({"service": "LivingMap simulation harness", "dashboard": "assets not found"},
@@ -92,6 +119,7 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
 
     @app.post("/api/harness/link")
     def harness_link(payload: LinkRequest):
+        simulation_only("Satellite link control")
         if set_link is None:
             raise HTTPException(503, "Link control unavailable")
         if not set_link(payload.up, payload.restore_after_s):
@@ -110,10 +138,47 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     def api_state():
         return snapshot()
 
+    @app.post("/api/estop", status_code=202)
+    def emergency_stop(payload: EStopRequest = EStopRequest()):
+        """Latch or release the emergency stop.
+
+        Two paths (handbook Handshake 1, both options): when available, zero
+        velocity goes straight to every robot's ``cmd_vel`` before this returns
+        (Task 4.4's 50 ms target), and the latched stop goes through the gateway
+        uplink, which broadcasts ``/robot_estop`` so robots cancel their goals and
+        stay stopped. The answer is 202: which robots actually heard the latched
+        stop arrives later in ``demo_control.estop``.
+        """
+        if demo is None:
+            raise HTTPException(503, "Emergency stop unavailable: no command channel to the gateway")
+        direct_ms = None
+        if payload.engaged and direct_stop is not None:
+            try:
+                direct_ms = float(direct_stop())
+            except Exception as exc:  # the latched path must still go out
+                demo.note(f"WARNING: direct zero-velocity command failed: {exc}")
+        try:
+            request_id = demo.emergency_stop(payload.engaged, payload.reason)
+        except DemoError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if direct_ms is not None:
+            demo.note(f"Zero velocity sent directly to every robot's cmd_vel in {direct_ms:.1f} ms")
+        if not payload.engaged:
+            message = "E-STOP release sent. Robots that heard the stop stay put: re-brief them explicitly."
+        elif direct_ms is not None:
+            message = (f"Zero velocity sent directly to all robots ({direct_ms:.1f} ms); latched stop sent "
+                       "through the gateway, waiting for confirmation of which robots heard it")
+        else:
+            message = "E-STOP sent through the gateway uplink; waiting for confirmation of which robots heard it"
+        return {"accepted": True, "engaged": payload.engaged, "request_id": request_id,
+                "direct_stop_ms": None if direct_ms is None else round(direct_ms, 2), "message": message}
+
     @app.post("/api/demo")
     def demo_action(payload: DemoRequest):
         if demo is None:
             raise HTTPException(503, "Demo controller unavailable")
+        if payload.action in SIMULATION_ACTIONS:
+            simulation_only(payload.action.replace("_", " ").capitalize())
         try:
             demo.request(payload.action, outcome=payload.outcome, beacon_id=payload.beacon_id)
         except DemoError as exc:
@@ -122,6 +187,7 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
 
     @app.post("/api/demo/restart")
     def restart_demo(payload: RestartRequest):
+        simulation_only("Simulation restart")
         if restart is None:
             raise HTTPException(409, "Demo restart unavailable")
         try:
@@ -145,27 +211,14 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     @app.post("/api/mission")
     async def mission(payload: MissionRequest):
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+        data["request_id"] = payload.request_id or uuid.uuid4().hex
+        if demo is not None and getattr(demo, "estop", False):
+            raise HTTPException(409, "Emergency stop is engaged. Release it before briefing a robot.")
         try:
             accepted = bool(send_mission(data))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"accepted": accepted, "mission_id": payload.mission_id}
-
-    @app.post("/api/estop")
-    async def estop(payload: EStopRequest = EStopRequest()):
-        """Emergency stop: publish zero-velocity to every robot immediately.
-
-        Guaranteed to be handled within the HTTP round-trip (< 50 ms on LAN).
-        When the ROS 2 node is running, ``send_estop`` flushes zero-Twist messages
-        to every robot's /cmd_vel topic.  In standalone mode the call still returns
-        200 so the UI always shows the action was acknowledged.
-        """
-        if send_estop is not None:
-            send_estop()
-        return {
-            "accepted": True,
-            "message": f"EMERGENCY STOP issued — all robots commanded to zero velocity. Reason: {payload.reason}",
-        }
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
@@ -174,13 +227,11 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
             while True:
                 await sock.send_text(json.dumps(snapshot()))
                 await asyncio.sleep(0.5)
-        except Exception:
-            pass
+        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+            pass  # browser closed or reconnected
 
     return app
-    
-    
-    
+
 
 def bind_address() -> tuple[str, int]:
     return (os.environ.get("LIVING_MAP_COMMAND_POST_HOST", "127.0.0.1"),
@@ -231,4 +282,3 @@ def main(argv=None) -> None:
 
 if __name__ == "__main__":
     main()
-

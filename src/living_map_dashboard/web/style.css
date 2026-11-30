@@ -12,8 +12,8 @@
 
   --writer: #56d4e8;
   --executor: #f2b84b;
-  --victim: #38bdf8;
-  --gas: #a855f7;
+  --victim: #5fd99a;
+  --gas: #f0727f;
   --fire: #ff9a4d;
   --beacon: #8fb3c4;
   --gateway: #b28cff;
@@ -325,7 +325,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   .beacon-field { padding-inline: 12px; }
   .status-strip .subtle { display: none; }
   .topbar { flex-wrap: wrap; }
-  .map-wrap { height: 360px; }
+  .map-wrap { height: 300px; }
   .legend { font-size: 11px; gap: 4px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -371,7 +371,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 .role-tag.r-CORRIDOR { color: var(--mesh); border-color: rgba(79, 195, 217, .4); }
 .role-tag.r-DEAD-END { color: var(--muted); border-style: dashed; }
 
-/* Telemetry bar (Task 4.2) */
+/* ---------- Telemetry bar (battery volts + radio RSSI) ---------- */
 .telemetry-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 28px;
   padding: 8px 16px; background: rgba(7, 13, 18, .85); border-bottom: 1px solid rgba(120, 160, 180, .18); }
 .tm-item { --tone: #8ba3b1; display: flex; align-items: center; gap: 10px; min-width: 0; transition: opacity .3s; }
@@ -392,10 +392,10 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 .tm-signal i:nth-child(4) { height: 14px; }
 .tm-signal i.on { background: var(--tone); }
 
-/* ── Emergency Stop button (Task 4.4) ───────────────────────────────────────
-   Always visible in the top-bar. Red with pulsing glow so it is impossible
+/* ---------- Emergency Stop button ---------- */
+/* Always visible in the top-bar. Red with pulsing glow so it is impossible
    to miss. Clicking fires POST /api/estop and the button briefly shows
-   "STOPPING…" feedback, then returns to ready state.                        */
+   "STOPPING..." feedback, then returns to ready state.                        */
 .btn-estop {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 8px 18px; border-radius: var(--radius-sm);
@@ -422,7 +422,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   50%       { box-shadow: 0 0 0 7px rgba(232, 64, 64, 0);   }
 }
 
-/* ── Generate Mission Report button (Task 4.5) ───────────────────────────── */
+/* ---------- Generate Mission Report button ---------- */
 .btn-report {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 6px 12px; border-radius: var(--radius-sm);
@@ -467,4 +467,35 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
     padding: 0 !important; max-width: 100% !important;
   }
   body.printing-report .no-print { display: none !important; }
+}
+
+/* ---------- Demo vs operations mode (handbook Task 4.1) ---------- */
+body:not(.ops) .ops-only { display: none !important; }
+body.ops .demo-only { display: none !important; }
+
+/* ---------- Latched emergency stop ---------- */
+.btn-estop.engaged {
+  background: #2a0c0c; color: #ffb3b3; border-color: #ff6060; animation: none;
+}
+.btn-estop:disabled { opacity: .6; cursor: progress; }
+.estop-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px clamp(16px, 3vw, 36px);
+  background: repeating-linear-gradient(135deg, #3a0d0d 0 14px, #300a0a 14px 28px);
+  border-bottom: 1px solid #ff6060; color: #ffd5d5; font-size: 13px;
+}
+.estop-banner[hidden] { display: none; }
+.estop-banner strong { display: block; color: #fff; letter-spacing: .08em; font-size: 13px; margin-bottom: 2px; }
+.estop-banner .estop-warn { display: block; color: #ffd34d; font-weight: 700; margin-top: 3px; }
+.estop-banner .btn { width: auto; flex: none; border-color: #ff8080; color: #fff; background: transparent; }
+body.estop-on .map-wrap { box-shadow: inset 0 0 0 2px rgba(255, 96, 96, .55); }
+
+@media (max-width: 760px) {
+  /* Keep the stop reachable wherever the operator has scrolled. The top bar must not
+     create a containing block (backdrop-filter does), or "fixed" would pin to it. */
+  .topbar { position: static; backdrop-filter: none; }
+  .btn-estop { position: fixed; right: 14px; bottom: 14px; z-index: 50; padding: 14px 18px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .6); }
+  .estop-banner { flex-direction: column; align-items: flex-start; }
+  .foot { padding-bottom: 70px; }
 }

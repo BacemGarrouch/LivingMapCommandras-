@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import queue
 import time
 from pathlib import Path
@@ -15,16 +14,17 @@ from std_msgs.msg import Bool, ByteMultiArray, Float32MultiArray, String, UInt16
 from std_srvs.srv import SetBool, Trigger
 
 from living_map_beacons.aging import freshness
-from living_map_beacons.protocol import FLAG_STANDOFF, FRAME_SIZE, decode, roles, target_position
+from living_map_beacons.protocol import FRAME_SIZE, decode, roles
 from living_map_interfaces.msg import BeaconSeedBatch, MissionBrief, RobotStatus
 
-from .coordinate import map_bearing_to_compass, map_to_wgs84
 from .dedup import DedupCache
+from .estop import TOPIC as ESTOP_TOPIC, broadcast_payload, estop_delivery
 from .forward import ForwardDecision, LatestSnapshotForwarder
 from .map_codec import coarse_runs, known_fraction
+from .memory import DEFAULT_ANCHOR, EVENT_NAMES, gps, memory_from_packet
 from .state import GatewayState
+from .transport import SerialTransport
 
-EVENT_NAMES = {1: "VICTIM", 2: "GAS_HAZARD", 3: "BLOCKED_PATH", 4: "FIRE"}
 # Telemetry older than this means the robot is out of radio reach (or gone).
 SILENT_AFTER_S = 4.0
 
@@ -51,6 +51,12 @@ class Gateway(Node):
         self.declare_parameter("age_scale", 1.0)
         # Rescue robots the Outside Network can brief and route messages to.
         self.declare_parameter("fleet", ["executor"])
+        self.declare_parameter("serial_enabled", False)
+        self.declare_parameter("serial_port", "")
+        self.declare_parameter("serial_baud", 115200)
+        self.declare_parameter("serial_timeout", 0.05)
+        self.declare_parameter("serial_rssi_trailer", False)
+        self.declare_parameter("serial_reconnect_s", 2.0)
         self.fleet = [str(robot) for robot in self.get_parameter("fleet").value]
 
         self.state = GatewayState()
@@ -64,9 +70,24 @@ class Gateway(Node):
         self.last_snapshot = ""
         self.control_acks = {}
         self.pending_controls = set()
+        self.estop_engaged = False
+        self.seen_mission_requests: dict[str, None] = {}  # insertion-ordered
         self.full_map: OccupancyGrid | None = None
         self.map_received_at: float | None = None
         self.topology: dict = {}
+        self.serial_transport = None
+        if bool(self.get_parameter("serial_enabled").value):
+            port = str(self.get_parameter("serial_port").value).strip()
+            if not port:
+                self.get_logger().error("serial_enabled is true but serial_port is empty; serial input disabled")
+            else:
+                self.serial_transport = SerialTransport(
+                    port=port,
+                    baud=int(self.get_parameter("serial_baud").value),
+                    timeout=float(self.get_parameter("serial_timeout").value),
+                    rssi_trailer=bool(self.get_parameter("serial_rssi_trailer").value),
+                    reconnect_s=float(self.get_parameter("serial_reconnect_s").value),
+                )
         self.sent_map_version: float | None = None
         self.sent_map_at = 0.0
         self.fail_client = self.create_client(Trigger, "writer/fail")
@@ -82,6 +103,9 @@ class Gateway(Node):
         return_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                 reliability=ReliabilityPolicy.RELIABLE)
         self.writer_return_pub = self.create_publisher(Bool, "/living_map/writer_return_request", return_qos)
+        # Emergency stop: one latched broadcast on the mine radio, naming the robots the
+        # mesh can reach. A robot that joins later hears the latest state.
+        self.estop_pub = self.create_publisher(String, ESTOP_TOPIC, return_qos)
         self.create_subscription(ByteMultiArray, "gateway/rf_rx", self.on_packet, 50)
         self.create_subscription(RobotStatus, "gateway/robot_status", self.on_robot, 20)
         self.create_subscription(Float32MultiArray, "radio/metrics", self.on_radio_metric, 50)
@@ -93,6 +117,7 @@ class Gateway(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, "gateway/map_rx", self.on_map, map_qos)
         self.create_timer(1.0, self.age_tick)
+        self.create_timer(0.05, self.poll_serial)
         self.create_timer(0.1, self.process_mission_requests)
         self.create_timer(1.0, self.publish_snapshot)
 
@@ -116,26 +141,10 @@ class Gateway(Node):
             return yaml.safe_load(anchor_path.read_text())
         except Exception as exc:
             self.get_logger().error(f"GPS anchor load failed ({anchor_path}): {exc}; using safe demo defaults")
-            return {
-                "latitude": 36.8065,
-                "longitude": 10.1815,
-                "altitude": 10.0,
-                "heading_deg": 0.0,
-                "map_x": -1.5,
-                "map_y": 0.0,
-            }
+            return dict(DEFAULT_ANCHOR)
 
     def _gps(self, x: float, y: float) -> dict:
-        lat, lon = map_to_wgs84(
-            x,
-            y,
-            self.anchor["latitude"],
-            self.anchor["longitude"],
-            self.anchor.get("heading_deg", 0.0),
-            self.anchor.get("map_x", 0.0),
-            self.anchor.get("map_y", 0.0),
-        )
-        return {"lat": round(lat, 7), "lon": round(lon, 7)}
+        return gps(self.anchor, x, y)
 
     def on_packet(self, msg: ByteMultiArray) -> None:
         frame = _frame_bytes(msg.data)
@@ -157,45 +166,23 @@ class Gateway(Node):
         if previous is not None and packet.sequence < previous[0]:
             return  # An older copy relayed late must not roll a memory back.
 
-        target_x, target_y = target_position(packet)
-        compass, point = map_bearing_to_compass(packet.bearing_rad, self.anchor.get("heading_deg", 0.0))
-        guidance = None
-        if packet.range_m > 0:
-            to = (EVENT_NAMES.get(packet.event_type, "EVENT").replace("_", " ").lower()
-                  if packet.flags & FLAG_STANDOFF else
-                  (f"B{packet.next_beacon_id:03d}" if packet.next_beacon_id else "next beacon"))
-            guidance = {"bearing_deg": round(math.degrees(packet.bearing_rad), 1),
-                        "compass_deg": round(compass, 1), "compass": point,
-                        "range_m": round(packet.range_m, 2), "to": to}
         self.state.record_packet_received()
-        memory = {
-            "beacon_id": packet.beacon_id,
-            "mission_id": packet.mission_id,
-            "sequence": packet.sequence,
-            "roles": roles(packet.flags),
-            "x": round(packet.x_m, 2),
-            "y": round(packet.y_m, 2),
-            "event_type": packet.event_type,
-            "severity": packet.severity,
-            "previous_beacon_id": packet.previous_beacon_id,
-            "next_beacon_id": packet.next_beacon_id,
-            "guidance": guidance,
-            "confidence": packet.confidence,
-            "written_at": packet.timestamp_sec,
-            "ttl_sec": packet.ttl_sec,
-            "age_s": round(max(0.0, time.time() - packet.timestamp_sec), 1),
-            "freshness": "FRESH",
-            # GPS of the WHAT: the event itself for standoff beacons.
-            "gps": self._gps(target_x, target_y),
-        }
-        if (target_x, target_y) != (packet.x_m, packet.y_m):
-            memory.update(target_x=round(target_x, 2), target_y=round(target_y, 2),
-                          beacon_gps=self._gps(packet.x_m, packet.y_m))
+        memory = memory_from_packet(packet, self.anchor)
         self.state.upsert_memory(packet.mission_id, packet.beacon_id, memory)
         self.get_logger().info(
             f"B{packet.beacon_id:03d} seq={packet.sequence} CRC valid "
             f"[{'/'.join(roles(packet.flags)) or 'NAV'}] local=({packet.x_m:.2f},{packet.y_m:.2f})"
         )
+
+    def poll_serial(self) -> None:
+        """Feed optional physical-radio frames through the normal CRC/dedup path."""
+        if self.serial_transport is None:
+            return
+        for radio_frame in self.serial_transport.poll():
+            if radio_frame.rssi_dbm is not None:
+                self.state.update_network(last_rssi_dbm=radio_frame.rssi_dbm,
+                                          last_link_quality=radio_frame.link_quality)
+            self.on_packet(ByteMultiArray(data=list(radio_frame.data)))
 
     def on_robot(self, msg: RobotStatus) -> None:
         previous = self.state.robot(msg.robot_id)
@@ -214,6 +201,8 @@ class Gateway(Node):
                 "detail": msg.detail,
                 "last_seen": time.time(),
                 "comms": "LIVE",
+                "at_entrance": bool(msg.at_entrance),
+                "return_failed": bool(msg.return_failed),
                 "battery": round(float(msg.battery_percent), 1) if msg.battery_percent >= 0 else None,
                 "history": history,
                 "gps": self._gps(x, y),
@@ -305,15 +294,49 @@ class Gateway(Node):
         except (TypeError, ValueError) as exc:
             self.get_logger().warning(f"Rejected malformed command-post message: {exc}")
             return
+        if isinstance(payload, dict) and payload.get("kind") == "estop":
+            self.on_estop(payload)
+            return
         if isinstance(payload, dict) and payload.get("kind") == "demo_control":
             self.on_demo_command(payload)
             return
         if not isinstance(payload, dict):
             self.get_logger().warning("Rejected invalid command-post mission")
             return
+        request_id = payload.get("request_id")
+        if request_id is not None:
+            if not isinstance(request_id, str) or not 1 <= len(request_id) <= 64:
+                self.get_logger().warning("Rejected mission with invalid request_id")
+                return
+            if request_id in self.seen_mission_requests:
+                self.get_logger().info(f"Ignored duplicate mission request {request_id}")
+                return
         error = self.request_mission(payload)
         if error:
             self.get_logger().warning(f"Rejected command-post mission: {error}")
+        elif request_id is not None:
+            self.seen_mission_requests[request_id] = None
+            while len(self.seen_mission_requests) > 4096:
+                self.seen_mission_requests.pop(next(iter(self.seen_mission_requests)))
+
+    def on_estop(self, payload: dict) -> None:
+        """Relay an operator E-STOP (or release) onto the mine radio and report who heard it."""
+        request_id = payload.get("request_id")
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 64:
+            return
+        if request_id in self.control_acks:  # retry of a command already handled
+            self.state.update_demo(ack=self.control_acks[request_id])
+            return
+        engaged = bool(payload.get("engaged", True))
+        snapshot = self.state.snapshot()
+        self.estop_engaged = engaged
+        delivery = estop_delivery(engaged, (self.topology.get("robots") or {}), snapshot.get("robots", {}))
+        self.estop_pub.publish(String(data=broadcast_payload(engaged, delivery["reachable"], request_id)))
+        self.state.update_demo(estop={k: delivery[k] for k in ("engaged", "reachable", "unreachable", "lost")}
+                               | {"at": time.time()})
+        log = self.get_logger().error if engaged else self.get_logger().warning
+        log(delivery["message"])
+        self.acknowledge(request_id, delivery["success"], delivery["message"])
 
     def acknowledge(self, request_id, success, message):
         ack = {"request_id": request_id, "success": bool(success), "message": message}
@@ -321,7 +344,9 @@ class Gateway(Node):
         self.control_acks[request_id] = ack
         if len(self.control_acks) > 128:
             self.control_acks.pop(next(iter(self.control_acks)))
-        self.state.update_demo(ack=ack)
+        # The latest ack alone could be overwritten before the command post sees it
+        # (two commands acknowledged within one snapshot period); keep a short history.
+        self.state.update_demo(ack=ack, recent_acks=list(self.control_acks.values())[-16:])
 
     def _robot_route(self, robot_id: str) -> dict:
         return (self.topology.get("robots") or {}).get(robot_id) or {}
@@ -353,6 +378,9 @@ class Gateway(Node):
             self.state.update_demo(ack=self.control_acks[request_id])
             return
         if request_id in self.pending_controls:
+            return
+        if self.estop_engaged and action in {"start", "return_home"}:
+            self.acknowledge(request_id, False, "Emergency stop is engaged; release it first")
             return
         if action == "dispatch":
             error = self.request_mission(payload)
@@ -409,6 +437,8 @@ class Gateway(Node):
         except (TypeError, ValueError):
             return "Invalid mission identifiers"
         robot_id = str(payload.get("robot_id", "executor"))
+        if self.estop_engaged:
+            return "Emergency stop is engaged; release it before briefing a robot"
         if not 1 <= mission_id <= 65535:
             return "Invalid mission ID"
         if robot_id not in self.fleet:
@@ -515,6 +545,8 @@ def main() -> None:
     try:
         rclpy.spin(node)
     finally:
+        if node.serial_transport is not None:
+            node.serial_transport.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

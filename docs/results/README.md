@@ -21,7 +21,7 @@ ending the Writer's sortie. Recorded results are evidence for their respective
 scenarios, rather than a guarantee for every layout or exploration order.
 
 Run the submitted configuration using the [installation and demo instructions](../../instructions.md).
-The technical report is available as a [six-page PDF](../report/report.pdf).
+The technical report is not included in this archive.
 
 ## Reading the plots
 

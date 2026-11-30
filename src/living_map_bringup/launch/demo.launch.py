@@ -124,6 +124,8 @@ def generate_launch_description() -> LaunchDescription:
     slam_params = os.path.join(config_dir, "slam", "writer.yaml")
     events_file = os.path.join(config_dir, "events.yaml")
     gps_anchor = os.path.join(config_dir, "gps_anchor.yaml")
+    serial_config = os.path.join(config_dir, "serial.yaml")
+    fleet_config = os.path.join(config_dir, "fleet.yaml")
     rf_config = os.path.join(config_dir, "rf.yaml")
     link_config = os.path.join(config_dir, "link.yaml")
     runtime_dir = os.environ.get("LIVING_MAP_RUNTIME_DIR", "/tmp/living_map")
@@ -283,7 +285,8 @@ def generate_launch_description() -> LaunchDescription:
         Node(
             package="living_map_gateway",
             executable="gateway",
-            parameters=[{"use_sim_time": False, "gps_anchor": gps_anchor, "fleet": list(RESCUE_ROBOTS)}],
+            parameters=[serial_config, {"use_sim_time": False, "gps_anchor": gps_anchor,
+                                        "fleet": list(RESCUE_ROBOTS)}],
             output="screen",
         ),
         Node(
@@ -295,7 +298,7 @@ def generate_launch_description() -> LaunchDescription:
         Node(
             package="living_map_command_post",
             executable="command_post",
-            parameters=[{"events_file": events_file}],
+            parameters=[{"events_file": events_file, "fleet_config": fleet_config}],
             output="screen",
         ),
         # Both rescue robots drive back to the entrance after their last objective,

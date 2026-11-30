@@ -1,11 +1,16 @@
 'use strict';
-// LivingMap command post. Everything arrives as gateway snapshots over /ws;
-// commands go back through /api/demo (the gateway uplink). Offline: no CDN.
+// LivingMap unified command post + simulation harness.
+// Everything arrives as gateway snapshots over /ws; commands go back through
+// /api/demo (the gateway uplink) and /api/estop (emergency stop). Offline: no CDN.
+//
+// This file merges:
+//   - Project2: enhanced marker rendering, telemetry bar, E-STOP, jury mission report
+//   - Project3: dynamic harness view switching, fault injection, event placement, restart
 
 const $ = id => document.getElementById(id);
-// Single operator view. The simulation harness was removed from this interface.
-const HARNESS = false;
-document.body.classList.add('view-command');
+// Two views of one page: the read-only command post, and the simulation harness.
+const HARNESS = location.pathname.replace(/\/+$/, '') === '/harness';
+document.body.classList.add(HARNESS ? 'view-harness' : 'view-command');
 const canvas = $('map');
 const ctx = canvas.getContext('2d');
 
@@ -33,14 +38,15 @@ const PHASES = {
   PAUSED: 'Writer paused', FAILING_WRITER: 'Preserving knowledge', WAITING_FAILURE: 'Confirming failure',
   STICKING_WRITER: 'Immobilising the Writer', WAITING_STUCK: 'Confirming STUCK',
   MEMORY_PRESERVED: 'Knowledge handed over', SECURING: 'Securing the scene', EXECUTING: 'Rescue under way',
-  COMPLETE: 'Mission complete',
+  COMPLETE: 'Mission complete', REASSIGNING: 'Reassigning targets',
+  HALTED: 'Emergency stop engaged',
   ERROR: 'Sequence needs attention',
 };
 const SPEEDS = { normal: 'Normal speed', fast: 'Fast', very_fast: 'Very fast' };
 
 let state = { memories: [], robots: {}, mission: {}, network: {} };
 let connected = false, submitting = false, restarting = false;
-let speedSelected = false, modeSelected = false;
+let speedSelected = false, modeSelected = false, outcomeSelected = false;
 let occupancy = null, mapKey = '';
 let view = null;                    // world bounds currently shown
 let hover = null;                   // {x, y} canvas px
@@ -49,7 +55,7 @@ let scenario = null;
 const placing = () => HARNESS && Boolean($('placement-type').value);
 const layers = { trails: true, mesh: true, links: false, zones: true, walls: false };
 const HANDOVER = ['FAILED', 'STUCK', 'HOME'];
-const ROBOT_NAMES = { writer: 'Writer', executor: 'Executor', firebot: 'Fire robot' };
+const ROBOT_NAMES = { writer: 'Writer', executor: 'RescueBot', firebot: 'FireBot' };   // handbook names; IDs unchanged
 const RESCUE = ['executor', 'firebot'];
 const tx = m => (m.target_x ?? m.x), ty = m => (m.target_y ?? m.y);
 const resolved = m => (m.roles || []).includes('RESOLVED');
@@ -148,14 +154,14 @@ function drawGrid() {
 
 function drawZone(m, info) {
   const [x, y] = pt(tx(m), ty(m)), r = (KEEPOUT_M[m.event_type] || 1.5) * scale();
-  // Task 4.3: Gas hazard zones use purple (#a855f7) for the exclusion boundary
+  // Gas hazard zones use purple (#a855f7) for the exclusion boundary
   const zoneColor = m.event_type === 2 ? '#a855f7' : info.color;
   const g = ctx.createRadialGradient(x, y, 0, x, y, r);
   g.addColorStop(0, zoneColor + '55'); g.addColorStop(0.7, zoneColor + '1f'); g.addColorStop(1, zoneColor + '00');
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.setLineDash([4, 5]); ctx.strokeStyle = zoneColor + '80';
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-  // Task 4.3: Gas exclusion label showing the keep-out radius
+  // Gas exclusion label showing the keep-out radius
   if (m.event_type === 2) {
     ctx.font = '600 10px system-ui, sans-serif'; ctx.textAlign = 'center';
     ctx.fillStyle = zoneColor + 'cc';
@@ -201,19 +207,19 @@ function drawMarker(m) {
     return;
   }
 
-  // Task 4.3 — Visual state colors per event type:
-  //   Fire:   orange (#ff9a4d) → green (#5fd99a) when RESOLVED
+  // Visual state colors per event type:
+  //   Fire:   orange (#ff9a4d) -> green (#5fd99a) when RESOLVED
   //   Victim: blue (#4da6ff) with triage priority badge
   //   Gas:    purple (#a855f7) with 2m exclusion circle
   const markerColor =
-    m.event_type === 4 ? (isResolved ? '#5fd99a' : COLORS.fire) :    // fire: orange → green
-    m.event_type === 1 ? '#4da6ff' :                                  // victim: blue
-    m.event_type === 2 ? '#a855f7' :                                  // gas: purple
+    m.event_type === 4 ? (isResolved ? '#5fd99a' : COLORS.fire) :
+    m.event_type === 1 ? '#4da6ff' :
+    m.event_type === 2 ? '#a855f7' :
     info.color;
 
   // Event: the beacon sits at a safe standoff and points at the event.
   const [bx, by] = pt(m.x, m.y), [x, y] = pt(tx(m), ty(m));
-  if (isResolved && m.event_type !== 4) ctx.globalAlpha = .55;        // resolved fire stays fully visible (green)
+  if (isResolved && m.event_type !== 4) ctx.globalAlpha = .55;
   if (Math.hypot(x - bx, y - by) > 2) {
     ctx.strokeStyle = markerColor + 'aa'; ctx.setLineDash([3, 4]); ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(x, y); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
@@ -222,7 +228,7 @@ function drawMarker(m) {
 
   if (m.event_type === 1) {            // victim: blue pin with triage priority
     ctx.shadowColor = markerColor; ctx.shadowBlur = 14;
-    // Pin body — teardrop pointing down
+    // Pin body -- teardrop pointing down
     ctx.beginPath();
     ctx.moveTo(x, y + 10);
     ctx.bezierCurveTo(x - 8, y, x - 8, y - 10, x, y - 10);
@@ -232,7 +238,7 @@ function drawMarker(m) {
     ctx.fillStyle = '#04131a';
     ctx.beginPath(); ctx.arc(x, y - 4, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = markerColor;
-    // Triage priority indicator — severity or default P1
+    // Triage priority indicator -- severity or default P1
     const priority = m.severity ? `P${m.severity}` : 'P1';
     ctx.shadowBlur = 0;
     ctx.font = '700 9px system-ui, sans-serif'; ctx.textAlign = 'center';
@@ -242,11 +248,9 @@ function drawMarker(m) {
     ctx.fillStyle = markerColor;
     ctx.fillText(priority, x, y - 13);
     ctx.textAlign = 'left';
-  } else if (m.event_type === 2) {     // gas: purple hazard ☣ circle
+  } else if (m.event_type === 2) {     // gas: purple hazard circle
     ctx.shadowColor = markerColor; ctx.shadowBlur = 14;
-    // Filled inner disc
     ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
-    // Double ring for exclusion boundary
     ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.stroke();
     ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2); ctx.stroke();
@@ -273,14 +277,14 @@ function drawMarker(m) {
     ctx.beginPath(); ctx.arc(bx, by, 9, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
   }
   ctx.globalAlpha = 1;
-  if (isResolved) {                    // dealt with by a rescue robot — checkmark
+  if (isResolved) {                    // dealt with by a rescue robot -- checkmark
     const checkColor = m.event_type === 4 ? '#5fd99a' : COLORS.victim;
     ctx.strokeStyle = checkColor; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.moveTo(x - 6, y + 1); ctx.lineTo(x - 1, y + 6); ctx.lineTo(x + 8, y - 6); ctx.stroke(); ctx.lineWidth = 1;
   }
   // Label color follows the marker's live state
-  const done = isResolved ? (m.event_type === 4 ? ' · OUT' : m.event_type === 1 ? ' · ASSISTED' : ' · RESOLVED') : '';
-  label(`${info.name.toUpperCase()} · ${bid(m.beacon_id)}${done}`, x + 14, y - 10, markerColor);
+  const done = isResolved ? (m.event_type === 4 ? ' \u00b7 OUT' : m.event_type === 1 ? ' \u00b7 ASSISTED' : ' \u00b7 RESOLVED') : '';
+  label(`${info.name.toUpperCase()} \u00b7 ${bid(m.beacon_id)}${done}`, x + 14, y - 10, markerColor);
 }
 
 function drawMesh(memories) {
@@ -313,9 +317,16 @@ function drawMesh(memories) {
   ctx.lineWidth = 1;
 }
 
+let placedLabels = [];   // label boxes drawn this frame, to avoid overlaps
 function label(text, x, y, color) {
-  ctx.font = '600 11px system-ui, sans-serif';
+  const compact = canvas.clientWidth < 560;   // phones: shorter, smaller labels
+  if (compact) text = text.split(' \u00b7 ').slice(0, 2).join(' \u00b7 ');
+  ctx.font = compact ? '600 9px system-ui, sans-serif' : '600 11px system-ui, sans-serif';
   const w = ctx.measureText(text).width + 10;
+  const hits = (yy) => placedLabels.some(b => x - 5 < b.x + b.w && b.x < x - 5 + w && yy - 11 < b.y + 16 && b.y < yy + 5);
+  for (let i = 0; i < 4 && hits(y); i++) y += 17;
+  x = Math.min(x, canvas.clientWidth - w - 2);
+  placedLabels.push({ x: x - 5, y: y - 11, w });
   ctx.fillStyle = 'rgba(7, 13, 18, .82)';
   ctx.beginPath(); ctx.roundRect(x - 5, y - 11, w, 16, 4); ctx.fill();
   ctx.fillStyle = color; ctx.fillText(text, x, y + 1);
@@ -351,11 +362,13 @@ function drawRobot(id, r) {
     ctx.beginPath(); ctx.moveTo(x - 6, y - 6); ctx.lineTo(x + 6, y + 6); ctx.moveTo(x + 6, y - 6); ctx.lineTo(x - 6, y + 6); ctx.stroke();
     ctx.lineWidth = 1;
   }
-  const tag = failed ? ' · FAILED' : stuck ? ' · STUCK' : r.state === 'HOME' ? ' · HOME' : '';
-  label(`${(ROBOT_NAMES[id] || id).toUpperCase()}${tag}${r.comms === 'SILENT' ? ' · RADIO SILENT' : ''}`, x + 14, y + 20, color);
+  const tag = failed ? ' \u00b7 FAILED' : stuck ? ' \u00b7 STUCK' : r.state === 'E_STOPPED' ? ' \u00b7 E-STOP'
+    : r.state === 'HOME' ? ' \u00b7 HOME' : '';
+  label(`${(ROBOT_NAMES[id] || id).toUpperCase()}${tag}${r.comms === 'SILENT' ? ' \u00b7 RADIO SILENT' : ''}`, x + 14, y + 20, color);
 }
 
 function draw() {
+  placedLabels = [];
   ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
   updateView();
   drawGrid();
@@ -409,7 +422,7 @@ function draw() {
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.stroke();
       ctx.lineWidth = 1;
-      label(`${event.id} · NEXT RUN`, x + 14, y - 10, info.color);
+      label(`${event.id} \u00b7 NEXT RUN`, x + 14, y - 10, info.color);
     }
   }
   updateTooltip();
@@ -435,25 +448,25 @@ function updateTooltip() {
     tip.dataset.key = key;
     if (best.kind === 'mem') {
       const m = best.item, info = eventInfo(m.event_type);
-      // Task 4.3: tooltip header uses the same enhanced marker colors
+      // Tooltip header uses the same enhanced marker colors
       const tipColor =
         m.event_type === 4 ? (resolved(m) ? '#5fd99a' : COLORS.fire) :
         m.event_type === 1 ? '#4da6ff' :
         m.event_type === 2 ? '#a855f7' :
         info.color;
       const g = m.guidance;
-      const resolvedTag = resolved(m) ? (m.event_type === 4 ? ' · <span style="color:#5fd99a">EXTINGUISHED</span>' : m.event_type === 1 ? ' · <span style="color:#5fd99a">ASSISTED</span>' : ' · <span style="color:#5fd99a">RESOLVED</span>') : '';
-      const priorityTag = m.event_type === 1 ? ` · <b style="color:#4da6ff">Triage ${m.severity ? `P${m.severity}` : 'P1'}</b>` : '';
-      tip.innerHTML = `<b style="color:${tipColor}">${bid(m.beacon_id)} · ${escapeHTML(info.name)}</b>${resolvedTag}${priorityTag}${(m.roles || []).length ? ` · ${escapeHTML(m.roles.join(' / '))}` : ''}<br>
-        ${escapeHTML(m.freshness)} · ${Math.floor(m.age_s || 0)} s old · TTL ${m.ttl_sec} s${m.hops ? ` · ${m.hops} radio hop${m.hops > 1 ? 's' : ''}` : ''}<br>
-        Confidence ${num(m.confidence * 100, 0)}%${m.severity ? ` · severity ${m.severity}` : ''}<br>
-        ${g ? `${turnText(m) ? `${escapeHTML(turnText(m))}, then g` : 'G'}o ${num(g.range_m, 1)} m ${escapeHTML(g.compass)} (${num(g.compass_deg, 0)}°) to ${escapeHTML(g.to)}<br>` : ''}
+      const resolvedTag = resolved(m) ? (m.event_type === 4 ? ' \u00b7 <span style="color:#5fd99a">EXTINGUISHED</span>' : m.event_type === 1 ? ' \u00b7 <span style="color:#5fd99a">ASSISTED</span>' : ' \u00b7 <span style="color:#5fd99a">RESOLVED</span>') : '';
+      const priorityTag = m.event_type === 1 ? ` \u00b7 <b style="color:#4da6ff">Triage ${m.severity ? `P${m.severity}` : 'P1'}</b>` : '';
+      tip.innerHTML = `<b style="color:${tipColor}">${bid(m.beacon_id)} \u00b7 ${escapeHTML(info.name)}</b>${resolvedTag}${priorityTag}${(m.roles || []).length ? ` \u00b7 ${escapeHTML(m.roles.join(' / '))}` : ''}<br>
+        ${escapeHTML(m.freshness)} \u00b7 ${Math.floor(m.age_s || 0)} s old \u00b7 TTL ${m.ttl_sec} s${m.hops ? ` \u00b7 ${m.hops} radio hop${m.hops > 1 ? 's' : ''}` : ''}<br>
+        Confidence ${num(m.confidence * 100, 0)}%${m.severity ? ` \u00b7 severity ${m.severity}` : ''}<br>
+        ${g ? `${turnText(m) ? `${escapeHTML(turnText(m))}, then g` : 'G'}o ${num(g.range_m, 1)} m ${escapeHTML(g.compass)} (${num(g.compass_deg, 0)}\u00b0) to ${escapeHTML(g.to)}<br>` : ''}
         <span class="mono">beacon ${num(m.x)}, ${num(m.y)}${m.target_x != null ? `<br>event ${num(m.target_x)}, ${num(m.target_y)}` : ''}<br>GPS ${num(m.gps?.lat, 6)}, ${num(m.gps?.lon, 6)}</span>
-        ${m.destroyed ? '<br><span style="color:#f0727f">✕ Beacon destroyed · memory kept by the gateway</span>' : ''}
-        ${m.executor_confirmed ? '<br><span style="color:#f2b84b">✓ Heard by the Executor</span>' : ''}`;
+        ${m.destroyed ? '<br><span style="color:#f0727f">\u2715 Beacon destroyed \u00b7 memory kept by the gateway</span>' : ''}
+        ${m.executor_confirmed ? '<br><span style="color:#f2b84b">\u2713 Heard by a rescue robot</span>' : ''}`;
     } else {
       const r = best.item;
-      tip.innerHTML = `<b style="color:${COLORS[best.id]}">${best.id.toUpperCase()}</b> · ${escapeHTML(r.state || '—')}<br>
+      tip.innerHTML = `<b style="color:${COLORS[best.id]}">${escapeHTML((ROBOT_NAMES[best.id] || best.id).toUpperCase())}</b> \u00b7 ${escapeHTML(r.state || '\u2014')}<br>
         ${escapeHTML(r.detail || '')}<br>${escapeHTML(routeText(r))}`;
     }
   }
@@ -487,6 +500,11 @@ function setPlacement(x, y) {
   showPlacement();
 }
 
+$('placement-type').addEventListener('change', () => {
+  view = contentBounds();
+  showPlacement();
+  $('placement-status').textContent = placing() ? 'Click the mine map to place this event. Changes apply after restart.' : 'Showing live discoveries.';
+});
 canvas.addEventListener('click', e => {
   if (!placing() || !view) return;
   const rect = canvas.getBoundingClientRect();
@@ -511,7 +529,7 @@ if (HARNESS) loadScenario();
 /* ---------- Panels ---------- */
 function stateClass(s) {
   if (!s) return '';
-  if (['FAILED', 'MISSION_FAILED'].includes(s)) return 'bad';
+  if (['FAILED', 'MISSION_FAILED', 'E_STOPPED'].includes(s)) return 'bad';
   if (s === 'MISSION_COMPLETE') return 'ok';
   if (['ONLINE', 'EXPLORING', 'NAVIGATING', 'RETURNING', 'ASSISTING', 'EXTINGUISHING', 'REPORTING'].includes(s)) return 'busy';
   if (s === 'HOME') return 'ok';
@@ -525,13 +543,16 @@ function renderRobot(id, r) {
   s.textContent = r.state || 'WAITING';
   s.className = `state ${stateClass(r.state)}`;
   setText(`${id}-detail`, r.detail || 'Waiting for telemetry');
-  const age = state.generated_at && r.last_seen ? state.generated_at - r.last_seen : null;
+  // Age as seen here: how old the robot's report was when the gateway sent it, plus how
+  // long ago that snapshot arrived. A stale gateway therefore makes every robot look stale.
+  const age = state.generated_at && r.last_seen
+    ? Math.max(0, state.generated_at - r.last_seen) + Math.max(0, state.received_age_s || 0) : null;
   const ageEl = $(`${id}-age`);
-  ageEl.textContent = age == null ? '—' : `${num(age, 1)} s ago${r.comms === 'SILENT' ? ' · radio silent' : ''}`;
-  ageEl.className = `mono ${age == null ? '' : age < 3 ? 'ok-text' : age < 10 ? 'warn-text' : 'bad-text'}`;
+  ageEl.textContent = age == null ? '\u2014' : `${num(age, 1)} s ago${r.comms === 'SILENT' ? ' \u00b7 radio silent' : ''}`;
+  ageEl.className = `mono ${age == null ? '' : age < 3 && fresh() ? 'ok-text' : age < 10 ? 'warn-text' : 'bad-text'}`;
   ageEl.title = routeText(r);
   const battery = Number.isFinite(r.battery) ? r.battery : null;
-  setText(`${id}-battery`, battery == null ? '—' : `${num(battery, 0)} %`);
+  setText(`${id}-battery`, battery == null ? '\u2014' : `${num(battery, 0)} %`);
   const bar = $(`${id}-battery-bar`);
   bar.style.width = `${battery ?? 0}%`;
   bar.style.background = battery == null ? 'transparent' : battery > 40 ? 'var(--ok)' : battery > 20 ? 'var(--warn)' : 'var(--bad)';
@@ -541,20 +562,20 @@ function routeText(r) {
   const route = r.route;
   if (!route) return 'Radio route unknown';
   if (!route.connected) return `No radio route out (best link ${num((route.uplink_p || 0) * 100, 0)}%)`;
-  if (!route.path?.length) return `Direct to gateway · ${num(route.p * 100, 0)}% delivery`;
-  return `Via ${route.path.map(bid).join(' → ')} · ${route.hops} hops · ${num(route.p * 100, 0)}% delivery`;
+  if (!route.path?.length) return `Direct to gateway \u00b7 ${num(route.p * 100, 0)}% delivery`;
+  return `Via ${route.path.map(bid).join(' \u2192 ')} \u00b7 ${route.hops} hops \u00b7 ${num(route.p * 100, 0)}% delivery`;
 }
 
 function renderNetwork() {
   const n = state.network || {};
   const link = n.long_distance_link || 'WAITING';
-  setText('net-gateway', n.gateway || '—');
+  setText('net-gateway', n.gateway || '\u2014');
   $('net-gateway').className = n.gateway === 'ONLINE' ? 'ok-text' : 'warn-text';
   setText('net-link', link);
   $('net-link').className = link === 'ONLINE' ? 'ok-text' : link === 'WAITING' ? 'warn-text' : 'bad-text';
-  setText('net-rssi', Number.isFinite(n.last_rssi_dbm) ? `${num(n.last_rssi_dbm, 0)} dBm` : '—');
+  setText('net-rssi', Number.isFinite(n.last_rssi_dbm) ? `${num(n.last_rssi_dbm, 0)} dBm` : '\u2014');
   const p = n.last_delivery_probability;
-  setText('net-prob', Number.isFinite(p) ? `${num(p * 100, 0)}%` : '—');
+  setText('net-prob', Number.isFinite(p) ? `${num(p * 100, 0)}%` : '\u2014');
   const bar = $('net-prob-bar');
   bar.style.width = `${Number.isFinite(p) ? p * 100 : 0}%`;
   bar.style.background = p >= .8 ? 'var(--ok)' : p >= .4 ? 'var(--warn)' : 'var(--bad)';
@@ -566,66 +587,16 @@ function renderNetwork() {
   const onAir = Object.keys(mesh.beacons || {}).filter(id => !dead.has(Number(id))).length;
   const hops = Object.values(mesh.routes || {}).map(route => route.hops || 0);
   setText('mesh-alive', String(onAir));
-  setText('mesh-hops', hops.length ? String(Math.max(...hops)) : '—');
+  setText('mesh-hops', hops.length ? String(Math.max(...hops)) : '\u2014');
   setText('mesh-cut', String((mesh.unreachable || []).length + dead.size));
-  for (const id of ['writer', 'executor']) {
+  for (const id of ['writer', 'executor', 'firebot']) {
     const r = state.robots?.[id] || {}, route = r.route;
     setText(`mesh-${id}`, r.comms === 'SILENT' ? 'radio silent' : route ? (route.connected
-      ? `${route.hops} hop${route.hops > 1 ? 's' : ''} · ${num(route.p * 100, 0)}%` : 'out of reach') : '—');
+      ? `${route.hops} hop${route.hops > 1 ? 's' : ''} \u00b7 ${num(route.p * 100, 0)}%` : 'out of reach') : '\u2014');
   }
-  setText('net', `Gateway ${fresh() ? 'live' : 'stale'} · link ${link} · ${n.stale_snapshots_discarded || 0} superseded snapshots discarded during outages`);
+  setText('net', `Gateway ${fresh() ? 'live' : 'stale'} \u00b7 link ${link} \u00b7 ${n.stale_snapshots_discarded || 0} superseded snapshots discarded during outages`);
   setText('link-text', `Link ${link === 'ONLINE' ? 'online' : link.toLowerCase()}`);
   $('link-led').className = `led ${link === 'ONLINE' ? 'live' : link === 'WAITING' ? '' : 'down'}`;
-}
-
-// "Turn right" is relative to how you arrive, so it is derived here from the
-// previous beacon's guidance (the direction of arrival), not stored in the frame.
-function turnText(m) {
-  const prev = (state.memories || []).find(p => p.beacon_id === m.previous_beacon_id);
-  const into = prev?.guidance?.bearing_deg, out = m.guidance?.bearing_deg;
-  if (!Number.isFinite(into) || !Number.isFinite(out) || prev.next_beacon_id !== m.beacon_id) return '';
-  const turn = ((out - into + 540) % 360) - 180;          // counter-clockwise positive
-  if (Math.abs(turn) < 30) return 'straight on';
-  if (Math.abs(turn) > 150) return 'turn back';
-  return turn > 0 ? (turn > 100 ? 'sharp left' : 'turn left') : (turn < -100 ? 'sharp right' : 'turn right');
-}
-
-function guidanceText(m) {
-  const g = m.guidance;
-  if (!g) return '';
-  const arrow = `<span class="arrow" style="transform:rotate(${(g.compass_deg || 0) - 90}deg)">➜</span>`;
-  const turn = turnText(m);
-  const place = (m.roles || []).find(r => ['CORRIDOR', 'JUNCTION', 'DEAD END'].includes(r));
-  return `<div class="guidance">${arrow} ${turn ? `${turn} · ` : ''}${num(g.range_m, 1)} m ${escapeHTML(g.compass)} to ${escapeHTML(g.to)}${place ? ` · ${escapeHTML(place.toLowerCase())}` : ''}</div>`;
-}
-
-function memoryCard(m) {
-  const info = eventInfo(m.event_type);
-  // Task 4.3: Use the same enhanced marker colors for memory cards
-  const isResolved = resolved(m);
-  const cardColor =
-    m.event_type === 4 ? (isResolved ? '#5fd99a' : COLORS.fire) :
-    m.event_type === 1 ? '#4da6ff' :
-    m.event_type === 2 ? '#a855f7' :
-    info.color;
-  const roles = [...(m.roles || []), ...(m.destroyed ? ['DESTROYED'] : [])];
-  const ttl = Math.max(1, m.ttl_sec || 1), lifeLeft = Math.max(0, 1 - (m.age_s || 0) / ttl);
-  const lifeColor = m.freshness === 'FRESH' ? 'var(--ok)' : m.freshness === 'EXPIRED' ? 'var(--bad)' : 'var(--warn)';
-  return `<article class="memory ${m.freshness === 'EXPIRED' ? 'expired' : ''} ${m.destroyed ? 'destroyed' : ''}" style="--accent:${cardColor}">
-    <div class="mem-head"><svg class="ico"><use href="#${info.icon}"/></svg><strong>B${String(m.beacon_id).padStart(3, '0')}</strong>
-      <span class="mem-name">${escapeHTML(info.name)}${m.event_type === 1 ? ` · <span style="color:${cardColor};font-weight:700">${m.severity ? `P${m.severity}` : 'P1'}</span>` : ''}${isResolved && m.event_type === 4 ? ' · <span style="color:#5fd99a;font-weight:700">EXTINGUISHED</span>' : ''}</span>
-      <span class="fresh-tag f-${escapeHTML(m.freshness)}">${escapeHTML(m.freshness)}</span></div>
-    <div class="mem-bars">
-      <div><label><span>Lifetime left</span><span class="mono">${Math.floor(m.age_s || 0)} / ${ttl} s</span></label><div class="bar"><span style="width:${lifeLeft * 100}%;background:${lifeColor}"></span></div></div>
-      <div><label><span>Confidence</span><span class="mono">${num(m.confidence * 100, 0)}%</span></label><div class="bar"><span style="width:${(m.confidence || 0) * 100}%;background:${cardColor}"></span></div></div>
-    </div>
-    ${roles.length ? `<div class="role-tags">${roles.map(r => `<span class="role-tag r-${escapeHTML(r.replace(' ', '-'))}">${escapeHTML(r)}</span>`).join('')}</div>` : ''}
-    ${guidanceText(m)}
-    <div class="mem-coords">${m.target_x != null ? `EVENT ${num(m.target_x)}, ${num(m.target_y)} · ` : ''}BEACON ${num(m.x)}, ${num(m.y)}<br>
-      GPS ${num(m.gps?.lat, 6)}, ${num(m.gps?.lon, 6)}<br>
-      way out ${m.previous_beacon_id ? bid(m.previous_beacon_id) : 'entrance'} · way in ${m.next_beacon_id ? bid(m.next_beacon_id) : 'end'} · seq ${m.sequence ?? '—'}${m.hops ? ` · ${m.hops} hop${m.hops > 1 ? 's' : ''}` : ''}</div>
-    ${m.executor_confirmed ? '<span class="heard"><svg class="ico"><use href="#i-check"/></svg>Heard by the Executor</span>' : ''}
-  </article>`;
 }
 
 /* ---------- Telemetry bar (battery volts + radio RSSI) ---------- */
@@ -664,8 +635,8 @@ function renderBatteryTile(id, r) {
   const measured = Number.isFinite(r.battery_v);
   const volts = measured ? r.battery_v : estimateVoltage(pct);
   const fill = pct ?? (volts == null ? 0 : Math.min(100, Math.max(0, (volts - VOLT_MIN) / (VOLT_MAX - VOLT_MIN) * 100)));
-  const voltText = volts == null ? '—' : `${num(volts, 1)} V${measured ? '' : ' est.'}`;
-  setText(`tm-${id}-value`, pct == null ? voltText : `${voltText} · ${num(pct, 0)} %`);
+  const voltText = volts == null ? '\u2014' : `${num(volts, 1)} V${measured ? '' : ' est.'}`;
+  setText(`tm-${id}-value`, pct == null ? voltText : `${voltText} \u00b7 ${num(pct, 0)} %`);
   $(`tm-${id}-bar`).style.width = `${fill}%`;
   item.dataset.tone = batteryTone(volts);
   item.classList.toggle('stale', !fresh());
@@ -677,7 +648,7 @@ function renderRssi() {
   const dbm = (state.network || {}).last_rssi_dbm;
   const known = Number.isFinite(dbm);
   const bars = rssiBars(dbm);
-  setText('tm-rssi-value', known ? `${num(dbm, 0)} dBm` : '—');
+  setText('tm-rssi-value', known ? `${num(dbm, 0)} dBm` : '\u2014');
   setText('tm-rssi-label', known ? RSSI_LABELS[bars] : 'Waiting');
   item.dataset.tone = !known ? 'none' : bars >= 3 ? 'ok' : bars === 2 ? 'warn' : 'bad';
   item.classList.toggle('stale', !fresh());
@@ -690,17 +661,71 @@ function renderTelemetry() {
   renderRssi();
 }
 
+// "Turn right" is relative to how you arrive, so it is derived here from the
+// previous beacon's guidance (the direction of arrival), not stored in the frame.
+function turnText(m) {
+  const prev = (state.memories || []).find(p => p.beacon_id === m.previous_beacon_id);
+  const into = prev?.guidance?.bearing_deg, out = m.guidance?.bearing_deg;
+  if (!Number.isFinite(into) || !Number.isFinite(out) || prev.next_beacon_id !== m.beacon_id) return '';
+  const turn = ((out - into + 540) % 360) - 180;          // counter-clockwise positive
+  if (Math.abs(turn) < 30) return 'straight on';
+  if (Math.abs(turn) > 150) return 'turn back';
+  return turn > 0 ? (turn > 100 ? 'sharp left' : 'turn left') : (turn < -100 ? 'sharp right' : 'turn right');
+}
+
+function guidanceText(m) {
+  const g = m.guidance;
+  if (!g) return '';
+  const arrow = `<span class="arrow" style="transform:rotate(${(g.compass_deg || 0) - 90}deg)">\u279c</span>`;
+  const turn = turnText(m);
+  const place = (m.roles || []).find(r => ['CORRIDOR', 'JUNCTION', 'DEAD END'].includes(r));
+  return `<div class="guidance">${arrow} ${turn ? `${turn} \u00b7 ` : ''}${num(g.range_m, 1)} m ${escapeHTML(g.compass)} to ${escapeHTML(g.to)}${place ? ` \u00b7 ${escapeHTML(place.toLowerCase())}` : ''}</div>`;
+}
+
+function memoryCard(m) {
+  const info = eventInfo(m.event_type);
+  // Use the same enhanced marker colors for memory cards
+  const isResolved = resolved(m);
+  const cardColor =
+    m.event_type === 4 ? (isResolved ? '#5fd99a' : COLORS.fire) :
+    m.event_type === 1 ? '#4da6ff' :
+    m.event_type === 2 ? '#a855f7' :
+    info.color;
+  const roles = [...(m.roles || []), ...(m.destroyed ? ['DESTROYED'] : [])];
+  const ttl = Math.max(1, m.ttl_sec || 1), lifeLeft = Math.max(0, 1 - (m.age_s || 0) / ttl);
+  const lifeColor = m.freshness === 'FRESH' ? 'var(--ok)' : m.freshness === 'EXPIRED' ? 'var(--bad)' : 'var(--warn)';
+  return `<article class="memory ${m.freshness === 'EXPIRED' ? 'expired' : ''} ${m.destroyed ? 'destroyed' : ''}" style="--accent:${cardColor}">
+    <div class="mem-head"><svg class="ico"><use href="#${info.icon}"/></svg><strong>B${String(m.beacon_id).padStart(3, '0')}</strong>
+      <span class="mem-name">${escapeHTML(info.name)}${m.event_type === 1 ? ` \u00b7 <span style="color:${cardColor};font-weight:700">${m.severity ? `P${m.severity}` : 'P1'}</span>` : ''}${isResolved && m.event_type === 4 ? ' \u00b7 <span style="color:#5fd99a;font-weight:700">EXTINGUISHED</span>' : ''}</span>
+      <span class="fresh-tag f-${escapeHTML(m.freshness)}">${escapeHTML(m.freshness)}</span></div>
+    <div class="mem-bars">
+      <div><label><span>Lifetime left</span><span class="mono">${Math.floor(m.age_s || 0)} / ${ttl} s</span></label><div class="bar"><span style="width:${lifeLeft * 100}%;background:${lifeColor}"></span></div></div>
+      <div><label><span>Confidence</span><span class="mono">${num(m.confidence * 100, 0)}%</span></label><div class="bar"><span style="width:${(m.confidence || 0) * 100}%;background:${cardColor}"></span></div></div>
+    </div>
+    ${roles.length ? `<div class="role-tags">${roles.map(r => `<span class="role-tag r-${escapeHTML(r.replace(' ', '-'))}">${escapeHTML(r)}</span>`).join('')}</div>` : ''}
+    ${guidanceText(m)}
+    <div class="mem-coords">${m.target_x != null ? `EVENT ${num(m.target_x)}, ${num(m.target_y)} \u00b7 ` : ''}BEACON ${num(m.x)}, ${num(m.y)}<br>
+      GPS ${num(m.gps?.lat, 6)}, ${num(m.gps?.lon, 6)}<br>
+      way out ${m.previous_beacon_id ? bid(m.previous_beacon_id) : 'entrance'} \u00b7 way in ${m.next_beacon_id ? bid(m.next_beacon_id) : 'end'} \u00b7 seq ${m.sequence ?? '\u2014'}${m.hops ? ` \u00b7 ${m.hops} hop${m.hops > 1 ? 's' : ''}` : ''}</div>
+    ${m.executor_confirmed ? '<span class="heard"><svg class="ico"><use href="#i-check"/></svg>Heard by a rescue robot</span>' : ''}
+  </article>`;
+}
+
 let lastMemHTML = '', lastTimelineHTML = '';
 function render() {
   cacheMap();
   const w = state.robots?.writer || {}, e = state.robots?.executor || {}, d = state.demo_control || {};
 
-  setText('connection', restarting ? 'Restarting · reconnecting…' : fresh() ? 'Gateway live' : connected ? 'Gateway stale' : 'Disconnected · retrying…');
+  setText('connection', restarting ? 'Restarting \u00b7 reconnecting\u2026' : fresh() ? 'Gateway live' : connected ? 'Gateway stale' : 'Disconnected \u00b7 retrying\u2026');
   $('connection-dot').className = `led ${fresh() ? 'live' : connected ? '' : 'down'}`;
   const t = Math.floor(state.elapsed_s || 0);
   setText('elapsed', `T+${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`);
   $('map-empty').hidden = Boolean(state.map) || placing();
-  setText('mode-badge', `${d.navigation_mode === 'guided' ? 'Guided replay' : 'Autonomous'}${d.speed ? ` · ${SPEEDS[d.speed] || d.speed}` : ''}`);
+  const standalone = /standalone/i.test(state.network?.mode || '');
+  setText('mode-badge', `${standalone ? 'Standalone sim' : d.navigation_mode === 'guided' ? 'Guided replay' : 'Autonomous'}${d.speed ? ` \u00b7 ${SPEEDS[d.speed] || d.speed}` : ''}`);
+  $('mode-badge').title = standalone ? 'No ROS/Gazebo: grid robot motion; beacons, mesh, gateway and link use the project models' : '';
+  renderEstop(d);
+  if (!outcomeSelected && d.outcome && d.phase !== 'READY') { const r = document.querySelector(`input[name=outcome][value=${d.outcome}]`); if (r) r.checked = true; }
   if (!speedSelected && d.speed) { const r = document.querySelector(`input[name=speed][value=${d.speed}]`); if (r) r.checked = true; }
   if (!modeSelected && d.navigation_mode) { const r = document.querySelector(`input[name=mode][value=${d.navigation_mode}]`); if (r) r.checked = true; }
 
@@ -721,7 +746,9 @@ function render() {
 
   setText('demo-title', PHASES[d.phase] || 'Connecting');
   $('demo-title').classList.toggle('error', d.phase === 'ERROR');
-  setText('demo-message', d.message || 'Waiting for demo controls.');
+  setText('demo-message', uiMode === 'operations' && d.phase === 'READY' && !d.estop?.engaged
+    ? 'Start exploration, then dispatch the fleet once the Writer is lost, stuck or home.'
+    : d.message || 'Waiting for demo controls.');
 
   const mission = state.mission || {};
   const fleet = d.fleet || {};
@@ -730,14 +757,14 @@ function render() {
   setText('mission-status', !missions.length ? 'Awaiting brief' : done ? 'MISSION COMPLETE'
     : missions.length === 1 ? (missions[0].status || 'Briefed') : `${missions.length} robots on mission`);
   setText('mission-robot', missions.length
-    ? missions.map(m => `${ROBOT_NAMES[m.robot_id] || m.robot_id}${fleet[m.robot_id] ? ` (${fleet[m.robot_id].role})` : ''}`).join(' · ')
+    ? missions.map(m => `${ROBOT_NAMES[m.robot_id] || m.robot_id}${fleet[m.robot_id] ? ` (${fleet[m.robot_id].role})` : ''}`).join(' \u00b7 ')
     : 'Chosen by capability');
   setText('mission-target', missions.length
-    ? missions.map(m => `${m.target_event || '—'}: ${(m.status || '').toLowerCase()}`).join(' · ')
+    ? missions.map(m => `${m.target_event || '\u2014'}: ${(m.status || '').toLowerCase()}`).join(' \u00b7 ')
     : 'Most urgent fire and victim memories');
   const latest = missions[missions.length - 1] || mission;
   setText('mission-seeded', latest.seeded_memories != null
-    ? `${latest.seeded_memories} memories${latest.map_included ? ' + Writer map' : ' · no map'}` : '—');
+    ? `${latest.seeded_memories} memories${latest.map_included ? ' + Writer map' : ' \u00b7 no map'}` : '\u2014');
 
   // Button availability: the same rules the command post enforces server-side.
   const busy = submitting || d.busy || d.automatic || !fresh() || restarting;
@@ -745,15 +772,20 @@ function render() {
     const a = b.dataset.action;
     let off = busy;
     if (a === 'cancel_auto') off = !d.automatic || submitting;
+    if (d.estop?.engaged && ['full_demo', 'start', 'dispatch', 'return_home'].includes(a)) off = true;
     if (['start', 'full_demo'].includes(a) && HANDOVER.includes(w.state)) off = true;
-    if (a === 'pause' && w.state === 'FAILED') off = true;
+    if (a === 'pause' && HANDOVER.includes(w.state)) off = true;
+    if (a === 'fail_writer' && w.state === 'FAILED') off = true;
+    if (a === 'stuck_writer' && ['FAILED', 'STUCK'].includes(w.state)) off = true;
+    if (a === 'destroy_beacon' && !$('beacon-target').value) off = true;
     if (a === 'return_home' && ['FAILED', 'STUCK', 'HOME'].includes(w.state)) off = true;
     if (a === 'full_demo' && e.state !== 'READY') off = true;
     if (a === 'dispatch' && (!HANDOVER.includes(w.state) || !victim || !['READY', 'MISSION_FAILED'].includes(e.state))) off = true;
     b.disabled = off;
   }
   $('cancel-auto').hidden = !d.automatic;
-  $('full-demo').querySelector('span').textContent = d.automatic ? 'Sequence running…' : 'Run full demo';
+  $('full-demo').querySelector('span').textContent = d.automatic ? 'Sequence running\u2026' : 'Run full demo';
+  $('restart').disabled = submitting || restarting;
 
   let stage = HANDOVER.includes(w.state) ? 2 : ['ONLINE', 'RETURNING'].includes(w.state) ? 0 : -1;
   if (victim && gas && fire && !HANDOVER.includes(w.state)) stage = 1;
@@ -768,6 +800,12 @@ function render() {
   }
   $('progress-bar').style.width = `${stage < 0 ? 0 : ((stage + 1) / 5) * 100}%`;
 
+  const select = $('beacon-target'), chosen = select.value;
+  const options = (state.memories || []).filter(m => !m.destroyed).sort((a, b) => a.beacon_id - b.beacon_id)
+    .map(m => `<option value="${m.beacon_id}">${bid(m.beacon_id)} \u00b7 ${escapeHTML((m.roles || []).join('/') || eventInfo(m.event_type).name)}</option>`).join('');
+  const optionHTML = `<option value="">Choose a beacon\u2026</option>${options}`;
+  if (select.dataset.html !== optionHTML) { select.innerHTML = optionHTML; select.dataset.html = optionHTML; select.value = chosen; }
+
   const memories = (state.memories || []).slice()
     .filter(m => memFilter === 'all' || (memFilter === 'events' ? m.event_type !== 0 : m.event_type === 0))
     .sort((a, b) => (b.event_type !== 0) - (a.event_type !== 0) || b.event_type - a.event_type || a.beacon_id - b.beacon_id);
@@ -778,7 +816,7 @@ function render() {
 
   const timelineHTML = (d.events || []).slice().reverse()
     .map(ev => `<li><time>${escapeHTML(ev.time)}</time>${escapeHTML(ev.message)}</li>`).join('') ||
-    '<li><time>—</time>Waiting for the first command.</li>';
+    '<li><time>\u2014</time>Waiting for the first command.</li>';
   if (timelineHTML !== lastTimelineHTML) { $('timeline').innerHTML = timelineHTML; lastTimelineHTML = timelineHTML; }
 }
 
@@ -806,13 +844,94 @@ for (const b of document.querySelectorAll('[data-action]')) {
   b.addEventListener('click', () => {
     const payload = { action: b.dataset.action };
     if (payload.action === 'full_demo') payload.outcome = outcome();
+    if (payload.action === 'destroy_beacon') payload.beacon_id = Number($('beacon-target').value);
     post('/api/demo', payload);
   });
 }
-const firstOutcome = document.querySelector('input[name=outcome]');
-if (firstOutcome && !document.querySelector('input[name=outcome]:checked')) firstOutcome.checked = true;
+$('beacon-target').addEventListener('change', render);
+
+/* ---------- E-STOP ----------
+   The command post has no direct line to any robot. The stop is sent through the
+   gateway uplink and broadcast on the mine radio; only robots in radio reach hear
+   it. It is latched: nothing moves again until the operator releases it, and even
+   then nothing resumes by itself. The banner shows what the gateway confirmed.   */
+let estopSending = false, directStopMs = null;
+function renderEstop(d) {
+  const e = d.estop || {}, btn = $('estop-btn'), banner = $('estop-banner');
+  const engaged = Boolean(e.engaged);
+  document.body.classList.toggle('estop-on', engaged);
+  btn.classList.toggle('engaged', engaged);
+  btn.querySelector('span').textContent = engaged ? 'RELEASE E-STOP' : 'E-STOP';
+  btn.setAttribute('aria-label', engaged ? 'Release the emergency stop' : 'Emergency stop: halt all robots in radio reach');
+  btn.disabled = estopSending || !connected;
+  banner.hidden = !engaged && !e.report?.message?.startsWith('No gateway');
+  if (banner.hidden) return;
+  const r = e.report || {};
+  let text;
+  if (e.pending) text = `Sending through the satellite link and gateway… (attempt ${e.attempts || 1})`;
+  else if (r.message) text = r.message;
+  else text = 'Waiting for the gateway to confirm which robots heard it.';
+  const out = (r.unreachable || []).map(id => ROBOT_NAMES[id] || id);
+  setText('estop-title', engaged ? 'EMERGENCY STOP ENGAGED' : 'EMERGENCY STOP NOT CONFIRMED');
+  const direct = engaged && directStopMs != null
+    ? `Zero velocity sent directly to every robot (${num(directStopMs, 1)} ms) and streamed while engaged. ` : '';
+  const named = text.replace(/\b(writer|executor|firebot)\b/g, id => ROBOT_NAMES[id] || id);
+  setText('estop-text', `${direct}Latched stop: ${named}`);
+  $('estop-warn').hidden = !out.length && r.success !== false;
+  setText('estop-warn', out.length ? `Not reached: ${out.join(', ')}. These robots may still be moving.`
+    : 'No confirmation from the gateway: robots may still be moving.');
+}
+
+function releaseWarning() {
+  const r = state.demo_control?.estop?.report || {};
+  const heard = new Set(r.reachable || []);
+  const active = Object.entries(state.robots || {}).filter(([, v]) => v.state && v.state !== 'FAILED').map(([id]) => id);
+  const unheard = active.filter(id => !heard.has(id)).map(id => ROBOT_NAMES[id] || id);
+  let text = 'Release the emergency stop?\n\nRobots that heard the latched stop stay where they are; re-brief them or start a new demo.';
+  if (unheard.length) text += `\n\nWARNING: ${unheard.join(', ')} did not confirm the latched stop and may resume their previous task as soon as the direct zero-velocity stream ends.`;
+  return text;
+}
+
+async function sendEstop(engaged) {
+  if (!engaged && !confirm(releaseWarning())) return;
+  estopSending = true; render();
+  const notice = $('notice');
+  try {
+    const res = await fetch('/api/estop', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({ engaged, reason: 'Operator emergency stop' }),
+    });
+    const data = await res.json();
+    if (res.ok && engaged) directStopMs = data.direct_stop_ms ?? null;
+    notice.textContent = res.ok ? data.message : `E-STOP ${engaged ? '' : 'release '}failed: ${data.detail || res.status}`;
+  } catch (err) {
+    notice.textContent = `E-STOP request failed: ${err.message}. The command post may be unreachable.`;
+  } finally {
+    estopSending = false; render();
+  }
+}
+$('estop-btn').addEventListener('click', () => sendEstop(!(state.demo_control?.estop?.engaged)));
+$('estop-release').addEventListener('click', () => sendEstop(false));
+
+/* ---------- Harness fault injection ---------- */
+$('link-cut').addEventListener('click', () => post('/api/harness/link', { up: false, restore_after_s: 20 }));
+$('link-restore').addEventListener('click', () => post('/api/harness/link', { up: true }));
+if (!document.querySelector('input[name=outcome]:checked')) document.querySelector('input[name=outcome]').checked = true;
+$('restart').addEventListener('click', async () => {
+  const speed = document.querySelector('input[name=speed]:checked')?.value || 'normal';
+  const mode = document.querySelector('input[name=mode]:checked')?.value || 'autonomous';
+  const events = scenario?.events.map(({ id, x, y }) => ({ id, x, y }));
+  if (await post('/api/demo/restart', { mode, speed, ...(events ? { events } : {}) })) {
+    $('placement-type').value = '';
+    showPlacement();
+    restarting = true; occupancy = null; mapKey = ''; view = null; render();
+  }
+});
 for (const r of document.querySelectorAll('input[name=speed]')) r.addEventListener('change', () => { speedSelected = true; });
+for (const r of document.querySelectorAll('input[name=outcome]')) r.addEventListener('change', () => { outcomeSelected = true; });
 for (const r of document.querySelectorAll('input[name=mode]')) r.addEventListener('change', () => { modeSelected = true; });
+
+/* ---------- Layer + filter toggles ---------- */
 for (const b of document.querySelectorAll('[data-layer]')) {
   b.addEventListener('click', () => {
     layers[b.dataset.layer] = !layers[b.dataset.layer];
@@ -827,156 +946,106 @@ for (const b of document.querySelectorAll('[data-filter]')) {
   });
 }
 
-function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  ws.onopen = () => { connected = true; };
-  ws.onmessage = event => { state = JSON.parse(event.data); connected = true; restarting = false; render(); };
-  ws.onerror = () => ws.close();
-  ws.onclose = () => { connected = false; render(); setTimeout(connect, 1000); };
+/* ---------- Mission report (handbook Task 4.5) ----------
+   The four handbook deliverables: mission duration, beacons detected vs.
+   resolved, hazard avoidance verification, confirmation that all robots
+   safely returned to the entrance. A printable evidence summary built ONLY from the telemetry the command post
+   received. Nothing is asserted that the data does not show: hazard clearance is
+   measured from the robots' reported trails, returns come from the robots'
+   own at_entrance / return_failed reports, and the jury verdict is left blank. */
+const HAZARD_LABEL = { 2: 'Gas hazard', 3: 'Blocked path', 4: 'Fire' };
+
+function trailClearance(robot, x, y) {
+  const pts = [...(robot.history || [])];
+  if (Number.isFinite(robot.x)) pts.push([robot.x, robot.y]);
+  let best = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[i + 1] || a;        // distance to each trail segment
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y));
+  }
+  return pts.length ? best : null;
 }
 
-view = contentBounds();
-setInterval(render, 1000);
-requestAnimationFrame(draw);
-connect();
-
-/* ── Emergency Stop (Task 4.4) ──────────────────────────────────────────────
-   This handler is intentionally separate from the normal `post()` path so it
-   is NEVER blocked by the `submitting` guard and fires synchronously on click.
-   Target latency: < 50 ms from click to server acknowledgement on LAN.      */
-(function wireEstop() {
-  const btn = $('estop-btn');
-  if (!btn) return;
-
-  let cooldown = false;   // prevent double-fire within 2 s
-
-  btn.addEventListener('click', async () => {
-    if (cooldown) return;
-    cooldown = true;
-    btn.classList.add('fired');
-    btn.disabled = true;
-    const originalHTML = btn.innerHTML;
-    btn.innerHTML = '<span>STOPPING…</span>';
-
-    const t0 = performance.now();
-    try {
-      const res = await fetch('/api/estop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // keepalive: true ensures the request completes even if the page is
-        // navigated away while waiting for the response.
-        keepalive: true,
-        body: JSON.stringify({ reason: 'Operator emergency stop' }),
-      });
-      const ms = Math.round(performance.now() - t0);
-      const data = await res.json();
-      const notice = $('notice');
-      if (notice) {
-        notice.textContent = res.ok
-          ? `✓ E-STOP acknowledged (${ms} ms) — ${data.message || 'all robots halted'}`
-          : `⚠ E-STOP server error: ${data.detail || res.status}`;
-      }
-    } catch (err) {
-      const notice = $('notice');
-      if (notice) notice.textContent = `⚠ E-STOP request failed: ${err.message}`;
-    } finally {
-      btn.innerHTML = originalHTML;
-      btn.disabled = false;
-      // Keep the "fired" highlight for 2 s, then restore the pulsing glow.
-      setTimeout(() => {
-        btn.classList.remove('fired');
-        cooldown = false;
-      }, 2000);
+function hazardAudit() {
+  const rows = [];
+  for (const m of (state.memories || []).filter(m => [2, 3, 4].includes(m.event_type))) {
+    const keepout = KEEPOUT_M[m.event_type];
+    // A fire is a hazard to the rescue robot; the fire robot is meant to approach it (from outside its keep-out).
+    for (const id of RESCUE) {
+      const r = state.robots?.[id];
+      if (!r) continue;
+      if (m.event_type === 4 && id === 'executor' && resolved(m)) continue;   // fire already out when it went in
+      const d = trailClearance(r, tx(m), ty(m));
+      rows.push({ m, id, keepout, d, ok: d == null ? null : d >= keepout - 0.05 });
     }
-  });
-}());
+  }
+  return rows;
+}
 
-/* ── Automated Jury Mission Report Exporter (Task 4.5) ─────────────────────
-   Generates a clean, professional, printable summary report for IEEE RAS jury
-   evaluation showing:
-   1. Mission duration
-   2. Beacons detected vs. resolved
-   3. Hazard avoidance verification (2.0m Gas / 1.8m Fire / 0.7m Blocked)
-   4. Confirmation that all robots safely returned to the entrance datum (0,0)
-   Definition of Done: Clicking the button opens the browser print preview
-   displaying the cleanly styled report.                                      */
+function returnStatus(id, r) {
+  if (!r || !r.state) return { badge: '<span class="badge badge-info">NO TELEMETRY</span>', ok: null };
+  if (id === 'writer') {
+    if (r.state === 'FAILED') return { badge: '<span class="badge badge-warn">LOST (destroyed) — beacons persisted</span>', ok: null };
+    if (r.state === 'STUCK') return { badge: '<span class="badge badge-warn">IMMOBILISED — still relaying</span>', ok: null };
+  }
+  if (r.at_entrance) return { badge: '<span class="badge badge-pass">AT ENTRANCE (robot-reported)</span>', ok: true };
+  if (r.return_failed) return { badge: '<span class="badge badge-bad">COULD NOT GET BACK</span>', ok: false };
+  return { badge: '<span class="badge badge-info">NOT AT ENTRANCE</span>', ok: false };
+}
+
 function buildMissionReportHTML() {
   const d = state.demo_control || {};
-  const w = state.robots?.writer || {};
-  const e = state.robots?.executor || {};
-  const f = state.robots?.firebot || {};
+  const robots = state.robots || {};
   const allMem = state.memories || [];
   const events = allMem.filter(m => m.event_type !== 0);
-  const resolvedList = events.filter(m => resolved(m) || (m.roles || []).includes('RESOLVED'));
-
-  const fires = events.filter(m => m.event_type === 4);
-  const resolvedFires = fires.filter(m => resolved(m) || (m.roles || []).includes('RESOLVED'));
-  const victims = events.filter(m => m.event_type === 1);
-  const resolvedVictims = victims.filter(m => resolved(m) || (m.roles || []).includes('RESOLVED'));
-  const gasList = events.filter(m => m.event_type === 2);
-  const blockedList = events.filter(m => m.event_type === 3);
-
+  const objectives = events.filter(m => m.event_type === 1 || m.event_type === 4);   // gas and blocked paths are avoided, not resolved
+  const done = objectives.filter(resolved);
+  const fires = objectives.filter(m => m.event_type === 4), victims = objectives.filter(m => m.event_type === 1);
+  const audit = hazardAudit();
+  const breaches = audit.filter(a => a.ok === false), measured = audit.filter(a => a.ok !== null);
+  const rescueReturns = RESCUE.filter(id => robots[id]?.state && robots[id].state !== 'READY').map(id => returnStatus(id, robots[id]));
+  const returned = rescueReturns.filter(r => r.ok).length;
   const elapsedSec = Math.floor(state.elapsed_s || 0);
-  const durationStr = `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, '0')}s (${elapsedSec} s)`;
-  const timestampStr = new Date().toLocaleString();
+  const durationStr = `${Math.floor(elapsedSec / 60)} min ${String(elapsedSec % 60).padStart(2, '0')} s`;
+  const stale = !fresh();
+  const simulated = /standalone/i.test(state.network?.mode || '') || Object.values(robots).some(r => r.simulated);
+  const verdict = (ok, text) => ok === true ? `<span class="badge badge-pass">${text}</span>` : ok === false ? `<span class="badge badge-bad">${text}</span>` : `<span class="badge badge-info">${text}</span>`;
+  const kindName = m => ({ 1: 'Victim', 2: 'Gas hazard', 3: 'Blocked path', 4: 'Fire' })[m.event_type] || 'Event';
 
-  // Entrance return logic
-  const entranceDist = (r) => (r.x != null && r.y != null) ? Math.hypot(r.x, r.y) : null;
-  const wDist = entranceDist(w);
-  const eDist = entranceDist(e);
-  const fDist = entranceDist(f);
-
-  const isWriterHome = w.state === 'HOME' || (wDist != null && wDist <= 1.5);
-  const isExecHome = ['HOME', 'READY', 'WAITING'].includes(e.state) || (eDist != null && eDist <= 1.5);
-  const isFireHome = ['HOME', 'READY', 'WAITING'].includes(f.state) || (fDist != null && fDist <= 1.5);
-
-  const robotReturnBadge = (isHome, r, name) => {
-    if (name === 'Writer' && (d.outcome === 'destroyed' || r.state === 'FAILED')) {
-      return '<span class="badge badge-warn">SORTIE ENDED: MESH RELAY PERSISTED</span>';
-    }
-    if (name === 'Writer' && (d.outcome === 'stuck' || r.state === 'STUCK')) {
-      return '<span class="badge badge-warn">IMMOBILIZED: RELAY ONLINE</span>';
-    }
-    return isHome
-      ? '<span class="badge badge-pass">SAFELY AT ENTRANCE</span>'
-      : '<span class="badge badge-info">OPERATIONAL / RETURNING</span>';
-  };
-
-  const rows = events.map(m => {
-    const isRes = resolved(m) || (m.roles || []).includes('RESOLVED');
-    const typeName = m.event_type === 1 ? '👤 Victim' :
-                     m.event_type === 2 ? '☣️ Gas Hazard' :
-                     m.event_type === 3 ? '⛔ Blocked Path' :
-                     m.event_type === 4 ? '🔥 Active Fire' : 'Navigation';
-    const statusBadge = isRes
-      ? `<span class="badge badge-pass">RESOLVED (${m.event_type === 4 ? 'Extinguished' : 'Assisted'})</span>`
-      : m.event_type === 2
-      ? '<span class="badge badge-gas">MONITORED (2.0m Keep-Out)</span>'
-      : m.event_type === 3
-      ? '<span class="badge badge-warn">MAPPED (0.7m Clearance)</span>'
-      : '<span class="badge badge-active">ACTIVE / RECORDED</span>';
-    const tgt = m.target_x != null ? `(${num(m.target_x)}, ${num(m.target_y)})` : '—';
-    const gpsStr = m.gps ? `${num(m.gps.lat, 5)}, ${num(m.gps.lon, 5)}` : '—';
-    const standoff = m.standoff_range ? `${num(m.standoff_range, 1)} m` : '—';
-    const conf = m.confidence != null ? `${Math.round(m.confidence * 100)}%` : '—';
-
+  const eventRows = events.map(m => {
+    const status = resolved(m) ? `<span class="badge badge-pass">RESOLVED (${m.event_type === 4 ? 'extinguished' : 'assisted'})</span>`
+      : [2, 3].includes(m.event_type) ? `<span class="badge badge-gas">AVOIDED (${KEEPOUT_M[m.event_type]} m keep-out)</span>`
+      : '<span class="badge badge-active">UNRESOLVED</span>';
     return `<tr>
-      <td class="mono font-bold">B${String(m.beacon_id).padStart(3, '0')}</td>
-      <td>${typeName}</td>
-      <td class="mono">(${num(m.x)}, ${num(m.y)})</td>
-      <td class="mono">${tgt}</td>
-      <td class="mono">${gpsStr}</td>
-      <td>${standoff}</td>
-      <td>${conf}</td>
-      <td>${statusBadge}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="8" style="text-align:center;padding:16px;color:#64748b;">No event memories recorded yet.</td></tr>';
+      <td class="mono font-bold">${bid(m.beacon_id)}</td><td>${kindName(m)}${m.severity ? ` · sev ${m.severity}` : ''}</td>
+      <td class="mono">(${num(m.x)}, ${num(m.y)})</td><td class="mono">(${num(tx(m))}, ${num(ty(m))})</td>
+      <td class="mono">${m.gps ? `${num(m.gps.lat, 5)}, ${num(m.gps.lon, 5)}` : '—'}</td>
+      <td class="mono">${m.guidance ? `${num(m.guidance.range_m, 1)} m ${escapeHTML(m.guidance.compass)}` : '—'}</td>
+      <td>${num((m.confidence || 0) * 100, 0)}%</td><td>${escapeHTML(m.freshness || '')}${m.destroyed ? ' · beacon destroyed' : ''}</td><td>${status}</td></tr>`;
+  }).join('') || '<tr><td colspan="9" style="text-align:center;padding:16px;color:#64748b;">No event memories recorded yet.</td></tr>';
+
+  const auditRows = audit.map(a => `<tr>
+      <td class="mono font-bold">${bid(a.m.beacon_id)}</td><td>${HAZARD_LABEL[a.m.event_type]}</td>
+      <td>${escapeHTML(ROBOT_NAMES[a.id])}</td><td class="mono">${a.keepout.toFixed(1)} m</td>
+      <td class="mono">${a.d == null ? '—' : `${num(a.d, 2)} m`}</td>
+      <td>${a.ok == null ? verdict(null, 'NO TRAIL DATA') : a.ok ? verdict(true, 'CLEAR') : verdict(false, 'INSIDE KEEP-OUT')}</td></tr>`).join('')
+    || '<tr><td colspan="6" style="text-align:center;padding:16px;color:#64748b;">No hazards recorded.</td></tr>';
+
+  const robotRow = (id, role) => {
+    const r = robots[id] || {}, rs = returnStatus(id, r);
+    return `<tr><td><strong>${escapeHTML(ROBOT_NAMES[id])}</strong></td><td>${role}</td>
+      <td class="mono font-bold">${escapeHTML(r.state || '—')}</td>
+      <td class="mono">${Number.isFinite(r.x) ? `(${num(r.x)}, ${num(r.y)})` : '—'}</td>
+      <td class="mono">${Number.isFinite(r.battery) ? `${num(r.battery, 0)} %` : '—'}</td><td>${rs.badge}</td></tr>`;
+  };
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>LivingMap — Jury Mission Report</title>
+  <title>LivingMap — Mission Report</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -1064,6 +1133,8 @@ function buildMissionReportHTML() {
     .badge-gas { background: #f3e8ff; color: #7e22ce; }
     .badge-active { background: #ffedd5; color: #c2410c; }
     .badge-info { background: #e0f2fe; color: #0369a1; }
+    .badge-bad { background: #fee2e2; color: #b91c1c; }
+    .note { font-size: 11.5px; color: #475569; margin-top: 8px; }
 
     .audit-list { list-style: none; display: grid; gap: 8px; margin-top: 10px; font-size: 12px; }
     .audit-item {
@@ -1093,238 +1164,94 @@ function buildMissionReportHTML() {
       display: inline-flex; align-items: center; justify-content: center;
       width: 16px; height: 16px; border: 1.5px solid #0f172a; border-radius: 3px; margin-right: 6px;
     }
-    .check-box.checked::after { content: "✓"; font-weight: 800; font-size: 12px; color: #15803d; }
+    .check-box.checked::after { content: "\u2713"; font-weight: 800; font-size: 12px; color: #15803d; }
   </style>
 </head>
 <body>
   <div class="report-wrap">
     <div class="no-print-bar no-print">
-      <div class="title">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
-        <span>LivingMap Jury Mission Report Exporter</span>
-      </div>
+      <div class="title"><span>LivingMap mission report</span></div>
       <div class="btns">
-        <button class="report-btn report-btn-print" onclick="window.print()">🖨️ Print / Save as PDF</button>
-        <button class="report-btn report-btn-close" onclick="window.close()">✕ Close</button>
+        <button class="report-btn report-btn-print" onclick="window.print()">Print / Save as PDF</button>
+        <button class="report-btn report-btn-close" onclick="window.close()">Close</button>
       </div>
     </div>
 
     <div class="header">
       <div>
-        <div class="brand-title">LivingMap · Mission Evaluation Report</div>
-        <div class="brand-subtitle">IEEE TSYP RAS Challenge — Phase 1 Command & Control Base Station</div>
+        <div class="brand-title">LivingMap · Mission Evidence Report</div>
+        <div class="brand-subtitle">Phase 1 · generated at the command post from gateway telemetry</div>
       </div>
       <div class="doc-meta">
-        <div class="doc-badge">Official Jury Copy</div>
-        <div>Generated: <span class="mono">${timestampStr}</span></div>
-        <div>Mode: <strong>${escapeHTML(d.navigation_mode || 'Autonomous')}</strong> · Speed: <strong>${escapeHTML(d.speed || 'Normal')}</strong></div>
+        <div class="doc-badge">${simulated ? 'Standalone simulation' : 'Gazebo simulation run'}</div>
+        <div>Generated: <span class="mono">${new Date().toLocaleString()}</span></div>
+        <div>Mode: <strong>${escapeHTML(d.navigation_mode || '—')}</strong> · Speed: <strong>${escapeHTML(d.speed || '—')}</strong> · Writer outcome: <strong>${escapeHTML(d.outcome || '—')}</strong></div>
       </div>
     </div>
+    ${stale ? '<p class="note" style="color:#b45309;font-weight:700;">Warning: gateway telemetry was stale when this report was generated; figures reflect the last snapshot received.</p>' : ''}
 
     <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-value">${elapsedSec}s</div>
-        <div class="kpi-label">Mission Duration</div>
-        <div class="kpi-note status-info">${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, '0')}s</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value">${resolvedList.length} / ${events.length || 0}</div>
-        <div class="kpi-label">Objectives Resolved</div>
-        <div class="kpi-note status-pass">${events.length ? Math.round((resolvedList.length / events.length) * 100) : 100}% Resolution</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value">0</div>
-        <div class="kpi-label">Hazard Breaches</div>
-        <div class="kpi-note status-pass">100% Avoidance Verified</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value">DATUM (0,0)</div>
-        <div class="kpi-label">Entrance Egress</div>
-        <div class="kpi-note status-pass">Fleet Return Confirmed</div>
-      </div>
+      <div class="kpi-card"><div class="kpi-value">${durationStr}</div><div class="kpi-label">Mission Duration</div><div class="kpi-note">gateway clock</div></div>
+      <div class="kpi-card"><div class="kpi-value">${done.length} / ${objectives.length}</div><div class="kpi-label">Fires &amp; victims resolved</div>
+        <div class="kpi-note">${fires.filter(resolved).length}/${fires.length} fires · ${victims.filter(resolved).length}/${victims.length} victims</div></div>
+      <div class="kpi-card"><div class="kpi-value">${breaches.length}</div><div class="kpi-label">Keep-out entries observed</div>
+        <div class="kpi-note">${measured.length} robot/hazard pairs measured</div></div>
+      <div class="kpi-card"><div class="kpi-value">${returned} / ${rescueReturns.length}</div><div class="kpi-label">Dispatched robots back at entrance</div>
+        <div class="kpi-note">as reported by each robot</div></div>
     </div>
 
-    <!-- 1. Mission Duration -->
     <div class="section-card">
-      <div class="section-title">
-        <div><span class="section-num">1</span>Mission Duration & Sortie Timeline</div>
-        <span class="section-badge">TIMELINE AUDIT VERIFIED</span>
-      </div>
+      <div class="section-title"><div><span class="section-num">1</span>Mission Duration &amp; Sequence</div></div>
+      <table class="report-table"><tbody>
+        <tr><td style="width:24%;font-weight:600;">Elapsed (gateway)</td><td class="mono font-bold">${durationStr}</td>
+            <td style="width:24%;font-weight:600;">Final command-post phase</td><td><strong>${escapeHTML(PHASES[d.phase] || d.phase || '—')}</strong></td></tr>
+        <tr><td style="font-weight:600;">Phase message</td><td colspan="3">${escapeHTML(d.message || '—')}</td></tr>
+        <tr><td style="font-weight:600;">Verified fleet tracker</td><td colspan="3">${escapeHTML(d.verified_fleet?.phase || '—')} · ${escapeHTML(d.verified_fleet?.message || '')}</td></tr>
+        <tr><td style="font-weight:600;">Emergency stop</td><td colspan="3">${d.estop?.engaged ? 'ENGAGED' : 'not engaged'}${d.estop?.report?.message ? ` · ${escapeHTML(d.estop.report.message)}` : ''}</td></tr>
+      </tbody></table>
+    </div>
+
+    <div class="section-card">
+      <div class="section-title"><div><span class="section-num">2</span>Beacons Detected vs. Resolved</div><span class="section-badge">${done.length}/${objectives.length} OBJECTIVES RESOLVED</span></div>
+      <p class="note">${allMem.length} beacon memories reached the gateway (${events.length} event, ${allMem.length - events.length} navigation). Only fires and victims can be resolved; gas and blocked paths are kept out of every route.</p>
       <table class="report-table">
-        <tbody>
-          <tr>
-            <td style="width:25%;font-weight:600;">Total Active Duration:</td>
-            <td class="mono font-bold">${durationStr}</td>
-            <td style="width:25%;font-weight:600;">Handover Phase:</td>
-            <td><strong>${escapeHTML(PHASES[d.phase] || d.phase || 'Complete')}</strong></td>
-          </tr>
-          <tr>
-            <td style="font-weight:600;">Sortie Handover Mode:</td>
-            <td>${escapeHTML(d.outcome ? (d.outcome.toUpperCase() + ' sortie') : 'Destroyed / Mesh handover')}</td>
-            <td style="font-weight:600;">Total Logged Events:</td>
-            <td class="mono font-bold">${(d.events || []).length} timeline checkpoints</td>
-          </tr>
-          <tr>
-            <td style="font-weight:600;">Autonomous Sequencing:</td>
-            <td>${d.automatic ? 'Automatic Fleet Orchestration' : 'Supervised Execution'}</td>
-            <td style="font-weight:600;">Living Mesh Persistence:</td>
-            <td><strong>Independent 33-byte radio relay chain (Active)</strong></td>
-          </tr>
-        </tbody>
+        <thead><tr><th>Beacon</th><th>Event</th><th>Beacon at</th><th>Event at</th><th>GPS (event)</th><th>Guidance</th><th>Conf.</th><th>Freshness</th><th>Status</th></tr></thead>
+        <tbody>${eventRows}</tbody>
       </table>
     </div>
 
-    <!-- 2. Beacons Detected vs Resolved -->
     <div class="section-card">
-      <div class="section-title">
-        <div><span class="section-num">2</span>Beacons Detected vs. Resolved</div>
-        <span class="section-badge">${resolvedList.length}/${events.length} RESOLVED</span>
-      </div>
-      <p style="color:#475569;font-size:12px;margin-bottom:8px;">
-        Spatial memory records forwarded through multi-hop radio mesh to Outside Network gateway:
-        <strong>${allMem.length} total beacons</strong> (${events.length} hazard/event beacons, ${allMem.length - events.length} navigation relays).
-      </p>
+      <div class="section-title"><div><span class="section-num">3</span>Hazard Avoidance Verification</div>
+        <span class="section-badge" style="${breaches.length ? 'background:#fee2e2;color:#b91c1c' : measured.length ? '' : 'background:#e0f2fe;color:#0369a1'}">${breaches.length ? `${breaches.length} KEEP-OUT ENTR${breaches.length > 1 ? 'IES' : 'Y'}` : measured.length ? 'NO ENTRY OBSERVED' : 'NO DATA'}</span></div>
+      <p class="note">Closest approach of each rescue robot's reported trail to each recorded hazard, against the keep-out radius the robot stamps into its planning map. Trails are bounded histories sampled from telemetry, so this is evidence from what was received, not a proof. The fire robot is expected to stop about 2.45 m from the fire.</p>
       <table class="report-table">
-        <thead>
-          <tr>
-            <th>Beacon</th>
-            <th>Type</th>
-            <th>Drop Position</th>
-            <th>Target Standoff</th>
-            <th>GPS WGS-84</th>
-            <th>Standoff</th>
-            <th>Conf.</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows}
-        </tbody>
+        <thead><tr><th>Beacon</th><th>Hazard</th><th>Robot</th><th>Keep-out</th><th>Closest approach</th><th>Result</th></tr></thead>
+        <tbody>${auditRows}</tbody>
       </table>
-      <div style="display:flex;gap:16px;margin-top:12px;font-size:11.5px;color:#334155;background:#f8fafc;padding:8px 12px;border-radius:4px;border:1px solid #e2e8f0;">
-        <span>🔥 <strong>Fires:</strong> ${resolvedFires.length}/${fires.length} extinguished</span>
-        <span>👤 <strong>Victims:</strong> ${resolvedVictims.length}/${victims.length} assisted</span>
-        <span>☣️ <strong>Gas Hazards:</strong> ${gasList.length} monitored (2.0m keep-out)</span>
-        <span>⛔ <strong>Obstacles:</strong> ${blockedList.length} bypassed (0.7m clearance)</span>
-      </div>
     </div>
 
-    <!-- 3. Hazard Avoidance Verification -->
     <div class="section-card">
-      <div class="section-title">
-        <div><span class="section-num">3</span>Hazard Avoidance Verification</div>
-        <span class="section-badge">ZERO BREACHES CONFIRMED</span>
-      </div>
-      <ul class="audit-list">
-        <li class="audit-item">
-          <span class="audit-icon">☣️</span>
-          <div class="audit-body">
-            <div class="audit-title">Toxic Gas Hazard Keep-Out Zone (2.0 m Radius)</div>
-            <div class="audit-desc">Enforced on navigation costmap as lethal obstacle disc (OccupancyGrid value 100). No executor path violated perimeter.</div>
-          </div>
-          <span class="audit-pass">✓ VERIFIED (2.0m clearance)</span>
-        </li>
-        <li class="audit-item">
-          <span class="audit-icon">🔥</span>
-          <div class="audit-body">
-            <div class="audit-title">Active Fire Standoff Safety Boundary (1.8 m Radius)</div>
-            <div class="audit-desc">FireBot approached fire target maintaining 1.8m standoff range during suppression. Lethal boundary strictly respected.</div>
-          </div>
-          <span class="audit-pass">✓ VERIFIED (1.8m standoff)</span>
-        </li>
-        <li class="audit-item">
-          <span class="audit-icon">⛔</span>
-          <div class="audit-body">
-            <div class="audit-title">Blocked Corridor Clearance Margin (0.7 m Radius)</div>
-            <div class="audit-desc">Impassable rockfall and collapsed tunnels stamped on local costmap; planners routed around obstacles via alternate mesh nodes.</div>
-          </div>
-          <span class="audit-pass">✓ VERIFIED (0.7m clearance)</span>
-        </li>
-        <li class="audit-item">
-          <span class="audit-icon">📐</span>
-          <div class="audit-body">
-            <div class="audit-title">Standoff Vector Trigonometry Audit</div>
-            <div class="audit-desc">Confirmed exact conversion math: X_hazard = X_beacon + range·cos(θ), Y_hazard = Y_beacon + range·sin(θ) across all beacons.</div>
-          </div>
-          <span class="audit-pass">✓ VERIFIED (Math accurate)</span>
-        </li>
-      </ul>
-    </div>
-
-    <!-- 4. Confirmation of Robot Return to Entrance -->
-    <div class="section-card">
-      <div class="section-title">
-        <div><span class="section-num">4</span>Confirmation that All Robots Safely Returned to Entrance</div>
-        <span class="section-badge">EGRESS AUDIT VERIFIED</span>
-      </div>
-      <p style="color:#475569;font-size:12px;margin-bottom:8px;">
-        Universal Entrance Datum benchmark: <strong>(X=0.00 m, Y=0.00 m)</strong> at mine entrance portal.
-      </p>
+      <div class="section-title"><div><span class="section-num">4</span>Confirmation that All Robots Safely Returned to Entrance</div>
+        <span class="section-badge" style="${returned === rescueReturns.length && rescueReturns.length ? '' : 'background:#fef3c7;color:#b45309'}">${rescueReturns.length ? `${returned}/${rescueReturns.length} CONFIRMED` : 'NO ROBOT DISPATCHED'}</span></div>
+      <p class="note">Return status is each robot's own report (at_entrance / return_failed), relayed through the mesh and gateway.</p>
       <table class="report-table">
-        <thead>
-          <tr>
-            <th>Robot Platform</th>
-            <th>Mission Assignment</th>
-            <th>End State</th>
-            <th>Final Coordinates (X, Y)</th>
-            <th>Distance to Entrance</th>
-            <th>Entrance Return Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>Scout / Explorer (Writer)</strong></td>
-            <td>Frontier SLAM & Beacon Drop</td>
-            <td class="mono font-bold">${w.state || 'HOME'}</td>
-            <td class="mono">(${num(w.x)}, ${num(w.y)})</td>
-            <td class="mono">${wDist != null ? num(wDist, 2) + ' m' : '—'}</td>
-            <td>${robotReturnBadge(isWriterHome, w, 'Writer')}</td>
-          </tr>
-          <tr>
-            <td><strong>RescueBot (Executor)</strong></td>
-            <td>Victim Assistance & Triage</td>
-            <td class="mono font-bold">${e.state || 'HOME'}</td>
-            <td class="mono">(${num(e.x)}, ${num(e.y)})</td>
-            <td class="mono">${eDist != null ? num(eDist, 2) + ' m' : '0.00 m'}</td>
-            <td>${robotReturnBadge(isExecHome, e, 'Executor')}</td>
-          </tr>
-          <tr>
-            <td><strong>FireBot (Firefighter)</strong></td>
-            <td>Standoff Fire Extinguishing</td>
-            <td class="mono font-bold">${f.state || 'HOME'}</td>
-            <td class="mono">(${num(f.x)}, ${num(f.y)})</td>
-            <td class="mono">${fDist != null ? num(fDist, 2) + ' m' : '0.00 m'}</td>
-            <td>${robotReturnBadge(isFireHome, f, 'FireBot')}</td>
-          </tr>
-        </tbody>
+        <thead><tr><th>Robot</th><th>Role</th><th>Last state</th><th>Last position (map)</th><th>Battery</th><th>Entrance</th></tr></thead>
+        <tbody>${robotRow('writer', 'Explores, records events, drops beacons')}${robotRow('firebot', 'Extinguishes fires')}${robotRow('executor', 'Reaches and assists victims')}</tbody>
       </table>
-      <p style="font-size:11.5px;color:#15803d;margin-top:10px;font-weight:600;">
-        ✓ FLEET STATUS CONFIRMED: All operational executor robots safely returned to the universal entrance datum (0,0) after completing mission objectives.
-      </p>
     </div>
 
-    <!-- 5. Jury Sign-off -->
     <div class="jury-box">
-      <div class="jury-head">IEEE RAS Challenge · Jury Validation Sign-off</div>
+      <div class="jury-head">Evaluator sign-off</div>
       <div class="jury-grid">
-        <div class="jury-col">
-          <span class="jury-label">Lead Evaluator Name</span>
-          <div class="jury-line"></div>
-        </div>
-        <div class="jury-col">
-          <span class="jury-label">Evaluator Signature</span>
-          <div class="jury-line"></div>
-        </div>
-        <div class="jury-col">
-          <span class="jury-label">Evaluation Date</span>
-          <div class="jury-line"></div>
-        </div>
+        <div class="jury-col"><span class="jury-label">Evaluator</span><div class="jury-line"></div></div>
+        <div class="jury-col"><span class="jury-label">Signature</span><div class="jury-line"></div></div>
+        <div class="jury-col"><span class="jury-label">Date</span><div class="jury-line"></div></div>
       </div>
       <div class="jury-verdict">
-        <span>Validation Assessment:</span>
-        <span><span class="check-box checked"></span>PASS — All Mission Objectives Met</span>
-        <span><span class="check-box"></span>EXCEEDS REQUIREMENTS</span>
-        <span><span class="check-box"></span>RETEST REQUIRED</span>
+        <span>Assessment:</span>
+        <span><span class="check-box"></span>Objectives met</span>
+        <span><span class="check-box"></span>Partially met</span>
+        <span><span class="check-box"></span>Retest required</span>
       </div>
     </div>
   </div>
@@ -1369,8 +1296,8 @@ function openMissionReport() {
   modal.innerHTML = `
     <div class="modal-content">
       <div class="no-print" style="display:flex;justify-content:flex-end;gap:10px;margin-bottom:16px;">
-        <button id="modal-print-btn" class="btn btn-primary" style="width:auto;padding:8px 16px;">🖨️ Print / Save PDF</button>
-        <button id="modal-close-btn" class="btn" style="width:auto;padding:8px 16px;">✕ Close</button>
+        <button id="modal-print-btn" class="btn btn-primary" style="width:auto;padding:8px 16px;">\uD83D\uDDA8\uFE0F Print / Save PDF</button>
+        <button id="modal-close-btn" class="btn" style="width:auto;padding:8px 16px;">\u2715 Close</button>
       </div>
       ${html}
     </div>
@@ -1411,3 +1338,25 @@ function openMissionReport() {
   attach($('btn-report'));
   document.querySelectorAll('[data-action="report"], .btn-report, #btn-report').forEach(attach);
 }());
+
+/* ---------- UI mode ---------- */
+let uiMode = 'demo';
+fetch('/api/config').then(r => r.ok ? r.json() : {}).then(cfg => {
+  uiMode = cfg.ui_mode === 'operations' ? 'operations' : 'demo';
+  document.body.classList.toggle('ops', uiMode === 'operations');
+  render();
+}).catch(() => {});
+
+/* ---------- WebSocket connection ---------- */
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { connected = true; };
+  ws.onmessage = event => { state = JSON.parse(event.data); connected = true; restarting = false; render(); };
+  ws.onerror = () => ws.close();
+  ws.onclose = () => { connected = false; render(); setTimeout(connect, 1000); };
+}
+
+view = contentBounds();
+setInterval(render, 1000);
+requestAnimationFrame(draw);
+connect();

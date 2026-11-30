@@ -353,7 +353,7 @@ def test_mission_completes_only_when_every_dispatched_robot_is_done():
     assert demo.phase == "EXECUTING"
     fire_robot(state, "MISSION_COMPLETE", "back at the entrance")
     demo.tick()
-    assert demo.phase == "COMPLETE" and "fire robot put the fire out" in demo.message
+    assert demo.phase == "COMPLETE" and "FireBot put the fire out" in demo.message
 
 
 def test_resolved_targets_are_never_dispatched_again():
