@@ -1,5 +1,4 @@
 import struct
-import pytest
 from living_map_beacons.protocol import BeaconPacket, encode, FRAME_SIZE
 from living_map_gateway.dedup import DedupCache
 from living_map_gateway.transport import FrameParser, SerialTransport, SimTransport

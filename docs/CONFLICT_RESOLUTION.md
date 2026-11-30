@@ -84,6 +84,16 @@ The endpoint always returns 200 so the UI always acknowledges the action.
 
 ---
 
+> **Superseded after the merge.** This resolution kept P2's behaviour of
+> publishing zero `Twist` messages from the command post straight to each
+> robot's `/cmd_vel`. That crosses the radio boundary the architecture forbids,
+> is overridden at once by the Nav2 controller, did not stop automatic
+> sequencing, and always answered "all robots halted". The E-STOP now travels
+> through the gateway uplink; see the E-STOP flow in
+> [unified_architecture.md](unified_architecture.md).
+
+---
+
 ## Conflict 5: `return_home` action
 
 **Conflict**: This action was not present in any single source but was implied

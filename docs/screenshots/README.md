@@ -13,3 +13,7 @@ priority order, and every handled event was marked resolved.
 What the map shows: the Writer's SLAM map, beacons by role (◆ junction, ■ entrance), dashed
 guidance from each event beacon to its event, resolved events ticked ("OUT", "ASSISTED"), keep-out
 zones of unresolved hazards, radio routes to the gateway (teal lines) and every robot's trail.
+
+| Image | View |
+|---|---|
+| ![E-STOP in the standalone simulation](standalone_estop.png) | **Standalone simulation** (`./scripts/run_standalone.sh`) during a fire-robot sortie with the E-STOP engaged: the banner reports which robots heard the radio broadcast, robots show `E-STOP`, motion commands are disabled. Header badge "Standalone sim". |

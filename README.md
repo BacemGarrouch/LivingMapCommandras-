@@ -28,8 +28,10 @@ Every feature from all three source repositories is present in the unified build
 - Live occupancy map with robot positions, beacon memories and hazard zones
 - Enhanced markers: victim triage priority badges, gas exclusion rings, fire resolution state
 - Telemetry bar with battery voltage estimation (LiFePO₄ discharge curve) and RSSI signal bars
-- Emergency Stop (E-STOP) button — publishes zero-velocity Twist to all robots via REST API
-- Jury Mission Report generator — printable HTML with KPIs, beacon audit, hazard verification and return status
+- Emergency stop — latched, sent through the gateway uplink and broadcast on the mine radio; the
+  dashboard names the robots that heard it and any out of reach; nothing resumes by itself
+- Mission report — printable evidence built only from received telemetry (measured trail clearance
+  to hazards, robot-reported returns, blank evaluator verdict)
 - Mission dispatch with UUID request IDs and deduplication
 - Return-home action for recalled writers
 
@@ -119,12 +121,12 @@ Recorded scenarios have one gas hazard; the current default has two and waits fo
 both before automatically ending the Writer's sortie. See the
 [evidence notes](docs/results/README.md) for scenario boundaries.
 
-**178 automated tests passed** (1 skipped without ROS) on November 2026. The central suite covers beacon
-encoding, aging, placement, persistence, RF/mesh logic, GPS translation, mission
-policies, fleet orchestration, E-STOP, jury mission report generation, dashboard
-harness views, transport resilience, scenario validation and integration guards.
-The headless information-flow demo also passes. These checks complement recorded
-navigation; no package-local ROS tests are declared.
+**197 automated tests pass** (1 skipped without ROS; 30 November 2026). Besides unit tests for
+encoding, aging, placement, persistence, RF/mesh, GPS, policies, fleet tracking, transport and the
+web API, the suite now runs **complete missions end to end** — every Writer outcome, E-STOP, link
+outage, beacon loss — through the real command post against the standalone simulator. Nothing in
+the suite runs ROS, Nav2 or Gazebo; those rest on the recorded runs above. See the
+[test report](docs/TEST_REPORT.md).
 
 ## Run it
 
@@ -138,6 +140,20 @@ For the full three-robot simulation, the suggested resources are 8 CPU cores and
 ./scripts/test.sh
 ./scripts/run_demo.sh
 ```
+
+### Without ROS
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+./scripts/run_standalone.sh        # http://127.0.0.1:8081
+```
+
+The same dashboard and command post, driven by a lightweight simulator built on the project's own
+beacon protocol, placement policy, radio mesh, gateway and satellite-link models. Robot motion is a
+grid simulation (no physics, SLAM or Nav2), so use it to explore the operator workflow and
+information path, not to judge navigation.
+
+### Using the dashboard
 
 Open **http://localhost:8081**, choose **Destroyed**, **Stuck** or **Returns**, and
 click **Run full demo**. Follow the Writer's exploration, preserved beacon memories,
@@ -190,5 +206,6 @@ prototype. The [implementation plan](docs/implementation_plan.md) describes that
 | `src/living_map_executor` | Mission inheritance, beacon routes, hazard policy, actions and write-back |
 | `src/living_map_command_post`, `src/living_map_dashboard` | Dispatch, simulation harness and browser interface |
 | `src/living_map_sim`, `src/living_map_bringup` | Robot models, mine world, launch and startup guards |
-| `config/`, `tests/`, `tools/`, `scripts/` | Parameters, central test suite (179 tests), headless demo tools and setup/run commands |
+| `src/living_map_standalone` | ROS-free simulator behind `tools/standalone.py` (not a ROS package; `COLCON_IGNORE`) |
+| `config/`, `tests/`, `tools/`, `scripts/` | Parameters, central test suite, headless and standalone tools, setup/run commands |
 | `docs/` | Technical documents, vector figures, report, presentation and recorded evidence |

@@ -88,24 +88,36 @@ return cycle (though the fleet state machine handles this).
 
 ## Dashboard limitations
 
-### E-STOP does not cancel Nav2 goals
+### E-STOP is a radio command, with radio limits
 
-The E-STOP publishes zero-velocity Twist to all robots' `/cmd_vel` topics. This
-halts physical movement immediately. However, it does not cancel pending Nav2
-navigation goals. After E-STOP, Nav2 may resume driving toward the previous
-goal when velocity commands resume. The fleet state machine prevents auto-resume
-(`HALTED` state), but Nav2's internal goal queue is not cleared.
+The E-STOP is sent over the satellite link to the gateway, which broadcasts it
+on the mine radio (`inside/estop`). Robots that hear it cancel their Nav2 goals,
+hold zero velocity and report `E_STOPPED`. Consequences, by design:
 
-### Jury report requires browser print support
+- A robot **out of radio reach does not hear it**. The dashboard banner names
+  such robots; they may still be moving.
+- During a **satellite-link outage** the stop is queued and retried every 3 s
+  (same request ID). After ten unacknowledged attempts the dashboard warns that
+  robots may still be moving.
+- It is a **mission-level stop**, not a certified safety function: there is no
+  hardware interlock, and the simulated robots rely on software to stop.
+- After release, a halted Executor stays where it is with `MISSION_FAILED`.
+  The gateway only briefs robots at the entrance, so a robot halted deep in the
+  mine cannot currently be recalled from the dashboard; restart the run.
+- The Writer and Executor node changes for the E-STOP were written without a
+  ROS 2 runtime available and have **not been run under Gazebo**; the
+  command-post, gateway decision logic and standalone simulator are tested.
 
-The jury mission report opens in a new browser window and uses `window.print()`
+### Mission report requires browser print support
+
+The mission report opens in a new browser window and uses `window.print()`
 for PDF export. Popup blockers may prevent the new window from opening; the
 code falls back to an in-page modal, but print-to-PDF may not work in that mode.
 
 ### Telemetry is modelled, not measured
 
-The telemetry bar's battery voltage estimation uses a LiFePO4 discharge curve
-interpolation from the `battery_percent` field. This is a modelled voltage, not
+The telemetry bar's battery voltage estimation uses a discharge curve
+interpolation from the `battery_percent` field (a 3S Li-ion pack curve). This is a modelled voltage, not
 a measured cell voltage. The RSSI bars reflect the mesh simulation's RSSI
 values, not real radio signal strength.
 
@@ -136,10 +148,23 @@ The full three-robot simulation benefits from 8+ CPU cores and 16 GB RAM.
 On lower-spec machines, RViz can be disabled (`LIVING_MAP_RVIZ=false`) to
 reduce load.
 
-### No CI/CD pipeline
+### CI
 
-The project does not include continuous integration configuration. Tests must
-be run manually via `./scripts/test.sh` or `python -m pytest tests/`.
+`.github/workflows/ros-ci.yml` builds the ROS 2 packages and runs the central
+pytest suite on GitHub Actions (Ubuntu 24.04, Jazzy). It has not been run from
+this revision; the pure-Python suite was run locally.
+
+## Standalone simulation
+
+`tools/standalone.py` runs the whole command post without ROS. It uses the
+project's real beacon protocol, placement policy, radio mesh, gateway
+translation, link model, command-post controller and dashboard, but robot
+motion is a grid simulation: ideal localisation, no physics, no SLAM drift, no
+Nav2 recovery behaviour, a LiDAR-like ray cast instead of a laser model, and a
+simplified Executor planner (shortest grid path on the inherited map with
+keep-out discs, rather than the beacon-graph route of the ROS Executor). It is a
+way to exercise and demonstrate the information path and operator workflow, not
+evidence about navigation.
 
 ## Future work
 
@@ -167,8 +192,8 @@ A mechanism for robots to mark old memories as stale based on current sensor
 data would improve reliability. This requires defining a sensor model and a
 contradiction protocol extension.
 
-### Nav2 goal cancellation on E-STOP
+### Recall of halted Executors
 
-Integrating Nav2 goal cancellation (`action_client.cancel_goal()`) into the
-E-STOP flow would provide a cleaner stop. Currently, the HALTED state in the
-fleet FSM prevents auto-resume, but Nav2's internal state is not cleared.
+A "return to entrance" command for Executors (relayed over the mesh like the
+Writer's recall) would let an operator recover a robot halted deep in the mine
+after an E-STOP without restarting the run.

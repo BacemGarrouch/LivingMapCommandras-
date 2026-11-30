@@ -281,8 +281,27 @@ Then stop and relaunch the demo. Python dependencies are installed into `.venv`.
 
 ## 9. Demonstration without ROS
 
-To demonstrate the information flow on a computer without ROS or a graphical
-simulator:
+### Standalone simulation in the browser
+
+Any computer with Python 3.10+ can run the complete operator workflow:
+
+```bash
+cd ~/IEEE_TSYP
+python3 -m pip install -r requirements-dev.txt
+./scripts/run_standalone.sh            # or: python3 tools/standalone.py --time-scale 3
+```
+
+Open **http://127.0.0.1:8081** (harness: `/harness`). Run the full demo with
+any Writer outcome, use the E-STOP, cut the satellite link, destroy beacons or
+restart with moved events. The beacon protocol, placement policy, radio mesh,
+gateway, satellite link and command post are the project's own code; robot
+motion is a grid simulation with ideal localisation, so it does not validate
+navigation. The header reads "Standalone sim" so it is never mistaken for the
+Gazebo run.
+
+### Headless information-flow check
+
+To exercise the information flow in a terminal only:
 
 ```bash
 cd ~/IEEE_TSYP

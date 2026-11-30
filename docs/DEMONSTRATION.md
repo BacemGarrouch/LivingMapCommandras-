@@ -91,25 +91,26 @@ After the Writer's sortie ends (destroyed, stuck, or returned):
 At any point during the mission:
 
 1. Click the red **E-STOP** button in the dashboard
-2. All robots immediately stop (zero velocity published to `/cmd_vel`)
-3. The button shows "STOPPING..." state with a 2-second cooldown
-4. The fleet enters HALTED state (no auto-resume)
+2. The stop travels over the satellite link to the gateway, which broadcasts it
+   on the mine radio. A red banner appears and, once the gateway answers, names
+   the robots that heard it and any that are out of radio reach
+3. Robots that heard it report `E_STOPPED`; automatic sequencing is cancelled
+   and motion commands are refused while it is latched
+4. **Release…** asks for confirmation. Nothing resumes by itself: a halted
+   Executor reports `MISSION_FAILED` and must be re-briefed, or start a new demo
 
-This demonstrates the end-to-end safety chain: browser button to REST API to
-ROS Twist publishers.
-
-### Step 6: Generate the jury mission report
+### Step 6: Generate the mission report
 
 After the mission completes (or at any point):
 
 1. Click **Generate Mission Report**
 2. A new browser window opens with a printable HTML report containing:
-   - **KPI grid**: Mission duration, objectives resolved, hazard breaches, entrance egress
-   - **Section 1**: Mission Duration and Sortie Timeline
-   - **Section 2**: Beacons Detected vs. Resolved (table with all beacons)
-   - **Section 3**: Hazard Avoidance Verification (audit of hazard zone breaches)
-   - **Section 4**: Confirmation that All Robots Safely Returned to Entrance
-   - **Jury sign-off**: Signature area for evaluators
+   - **KPI grid**: duration, fires/victims resolved, keep-out entries observed, robots back at the entrance
+   - **Section 1**: Mission duration and command-post sequence
+   - **Section 2**: Beacons detected vs. resolved
+   - **Section 3**: Hazard avoidance, measured from each rescue robot's reported trail
+   - **Section 4**: Robots returned to the entrance, from each robot's own report
+   - **Evaluator sign-off**: blank; the report never pre-fills a verdict
 3. Use the browser's print function (Ctrl+P) to save as PDF
 
 ### Step 7: Demonstrate the harness
@@ -163,18 +164,26 @@ This exercises:
 
 It does **not** validate physical navigation, SLAM, or Gazebo behaviour.
 
-## Option C: Standalone dashboard demo
-
-To demonstrate the dashboard without the full simulation:
+## Option C: Standalone simulation (no ROS)
 
 ```bash
-cd ~/IEEE_TSYP
-python3 -m living_map_command_post.web --snapshot docs/results/run_return_state.json
+pip install -r requirements-dev.txt
+python3 tools/standalone.py            # add --time-scale 3 for a faster run
 ```
 
-This loads a recorded gateway snapshot and serves the dashboard with that
-static state. Useful for showing the UI, jury report, and telemetry bar
-without running the full stack.
+Open http://127.0.0.1:8081 and use the dashboard exactly as with the full
+simulation: **Run full demo** with any Writer outcome, E-STOP, the harness
+(`/harness`) faults, link cut and restart. The beacon protocol, placement
+policy, radio mesh, gateway translation and satellite-link model are the
+project's own code; robot motion is a simplified grid simulation with ideal
+localisation (no Gazebo, SLAM or Nav2). The header shows "Standalone sim".
+
+To view a recorded snapshot instead (static, no live robots):
+
+```bash
+PYTHONPATH=src/living_map_command_post python3 -m living_map_command_post.web \
+    --snapshot docs/results/run_return_state.json
+```
 
 ## Key talking points for jury demonstration
 
@@ -185,17 +194,18 @@ without running the full stack.
    except through the gateway. The link sim models real-world latency and
    outages.
 
-3. **Fleet safety**: Fire before victims. E-STOP halts everything. No auto-resume.
+3. **Fleet safety**: Fire before victims. The E-STOP crosses the same radio
+   boundary as every command and reports who heard it. No auto-resume.
 
 4. **Compact protocol**: 33-byte CRC-protected frames. Efficient mesh relay.
 
 5. **Return verification**: `at_entrance` and `return_failed` provide concrete
    return status for jury verification.
 
-6. **Jury report**: Printable PDF with all required handbook deliverables.
+6. **Mission report**: Printable evidence summary built from received telemetry.
 
-7. **178 automated tests**: Protocol, mesh, transport, fleet, dashboard, and
-   integration tests all pass.
+7. **Automated tests**: Protocol, mesh, transport, fleet, dashboard, E-STOP and
+   end-to-end standalone missions (see the [test report](TEST_REPORT.md)).
 
 ## Troubleshooting during demonstration
 
@@ -204,6 +214,6 @@ without running the full stack.
 | Gazebo blank | Check GPU drivers; retry with `LIVING_MAP_RVIZ=false` |
 | Robots frozen | Check `/clock` topic; wait for Nav2 lifecycle activation |
 | Dashboard not loading | Verify port 8081; check `curl http://localhost:8081/api/state` |
-| E-STOP not working | Verify gateway node is running; check `/cmd_vel` topics |
-| Jury report blank | Ensure popup blocker is disabled; check browser console |
+| E-STOP banner says "not confirmed" | The uplink or gateway is down; check `ros2 topic echo /living_map/inside/estop` and the link status |
+| Report blank | Ensure popup blocker is disabled; check browser console |
 | Writer not returning | Verify `writer_return_request` topic; check writer state |

@@ -46,7 +46,7 @@ const SPEEDS = { normal: 'Normal speed', fast: 'Fast', very_fast: 'Very fast' };
 
 let state = { memories: [], robots: {}, mission: {}, network: {} };
 let connected = false, submitting = false, restarting = false;
-let speedSelected = false, modeSelected = false;
+let speedSelected = false, modeSelected = false, outcomeSelected = false;
 let occupancy = null, mapKey = '';
 let view = null;                    // world bounds currently shown
 let hover = null;                   // {x, y} canvas px
@@ -319,7 +319,9 @@ function drawMesh(memories) {
 
 let placedLabels = [];   // label boxes drawn this frame, to avoid overlaps
 function label(text, x, y, color) {
-  ctx.font = '600 11px system-ui, sans-serif';
+  const compact = canvas.clientWidth < 560;   // phones: shorter, smaller labels
+  if (compact) text = text.split(' \u00b7 ').slice(0, 2).join(' \u00b7 ');
+  ctx.font = compact ? '600 9px system-ui, sans-serif' : '600 11px system-ui, sans-serif';
   const w = ctx.measureText(text).width + 10;
   const hits = (yy) => placedLabels.some(b => x - 5 < b.x + b.w && b.x < x - 5 + w && yy - 11 < b.y + 16 && b.y < yy + 5);
   for (let i = 0; i < 4 && hits(y); i++) y += 17;
@@ -723,7 +725,7 @@ function render() {
   setText('mode-badge', `${standalone ? 'Standalone sim' : d.navigation_mode === 'guided' ? 'Guided replay' : 'Autonomous'}${d.speed ? ` \u00b7 ${SPEEDS[d.speed] || d.speed}` : ''}`);
   $('mode-badge').title = standalone ? 'No ROS/Gazebo: grid robot motion; beacons, mesh, gateway and link use the project models' : '';
   renderEstop(d);
-  if (d.automatic && d.outcome) { const r = document.querySelector(`input[name=outcome][value=${d.outcome}]`); if (r) r.checked = true; }
+  if (!outcomeSelected && d.outcome && d.phase !== 'READY') { const r = document.querySelector(`input[name=outcome][value=${d.outcome}]`); if (r) r.checked = true; }
   if (!speedSelected && d.speed) { const r = document.querySelector(`input[name=speed][value=${d.speed}]`); if (r) r.checked = true; }
   if (!modeSelected && d.navigation_mode) { const r = document.querySelector(`input[name=mode][value=${d.navigation_mode}]`); if (r) r.checked = true; }
 
@@ -770,7 +772,7 @@ function render() {
     if (a === 'cancel_auto') off = !d.automatic || submitting;
     if (d.estop?.engaged && ['full_demo', 'start', 'dispatch', 'return_home'].includes(a)) off = true;
     if (['start', 'full_demo'].includes(a) && HANDOVER.includes(w.state)) off = true;
-    if (a === 'pause' && w.state === 'FAILED') off = true;
+    if (a === 'pause' && HANDOVER.includes(w.state)) off = true;
     if (a === 'fail_writer' && w.state === 'FAILED') off = true;
     if (a === 'stuck_writer' && ['FAILED', 'STUCK'].includes(w.state)) off = true;
     if (a === 'destroy_beacon' && !$('beacon-target').value) off = true;
@@ -910,6 +912,7 @@ $('restart').addEventListener('click', async () => {
   }
 });
 for (const r of document.querySelectorAll('input[name=speed]')) r.addEventListener('change', () => { speedSelected = true; });
+for (const r of document.querySelectorAll('input[name=outcome]')) r.addEventListener('change', () => { outcomeSelected = true; });
 for (const r of document.querySelectorAll('input[name=mode]')) r.addEventListener('change', () => { modeSelected = true; });
 
 /* ---------- Layer + filter toggles ---------- */

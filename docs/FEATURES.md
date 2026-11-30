@@ -105,8 +105,9 @@
 | Fleet orchestration | P1 | Fire-before-victims priority; rescue not dispatched before firebot confirms return |
 | Mission dispatch | P1 | UUID request IDs with deduplication |
 | Return home action | Unified | `return_home` in DemoRequest; validation in demo.py; tick handler transitions EXPLORING to return |
-| Emergency stop | P2 | `emergency_stop()` publishes zero-Twist to all robots; `emergency_stop_void()` wrapper for send_estop callback |
-| Standalone dashboard mode | P2 | argparse with --host, --port, --snapshot; DemoController with tick loop thread |
+| Emergency stop | Revised | Latched E-STOP sent over the uplink with retries; gateway broadcasts it on the mine radio and acknowledges which robots heard it; robots cancel Nav2 goals and report E_STOPPED; no auto-resume (replaces P2's direct cmd_vel publisher) |
+| Snapshot viewer | P2 | `living_map_command_post.web --snapshot FILE` serves a recorded gateway snapshot (static) |
+| Standalone simulation | Added | `tools/standalone.py`: full operator workflow without ROS on the project's own protocol, mesh, gateway, link and command-post code |
 | FastAPI web server | P1 | create_app() with routes for state, mission, demo, harness, estop |
 | WebSocket telemetry | P1 | Pushes snapshots at 0.5s interval |
 | Scenario API | P1 | Validates and serves scenario configuration |
@@ -117,9 +118,9 @@
 
 | Feature | Source | Description |
 |---|---|---|
-| SVG map rendering | P1 | Live occupancy grid, robot positions, beacon markers, hazard zones |
-| WebSocket connection | P1 | Auto-reconnect with exponential backoff |
-| Memory cards | P1 | Click beacon for details: event type, position, bearing, resolved status |
+| Canvas map rendering | P1 | Live occupancy grid, robot positions, beacon markers, hazard zones |
+| WebSocket connection | P1 | Auto-reconnect every second |
+| Memory cards | P1 | Beacon field cards and map tooltips: event type, position, bearing, resolved status |
 | Robot tooltips | P1 | Hover for state, battery, heartbeat, position |
 | Enhanced victim markers | P2 | Blue teardrop pin with triage priority badge (P1/P2/P3) |
 | Enhanced gas markers | P2 | Purple circle with dashed exclusion ring and keepout radius label |
@@ -127,11 +128,11 @@
 | Enhanced checkmark | P2 | Contextual color for resolved events |
 | Enhanced tooltip | P2 | Resolved tags (EXTINGUISHED/ASSISTED/RESOLVED), triage priority |
 | Enhanced memory card | P2 | Triage badge and EXTINGUISHED badge inline |
-| Telemetry bar | P2 | Battery voltage estimation (LiFePO4 curve), RSSI signal bars (0-4) |
-| E-STOP button | P2 | Red gradient with glow animation; cooldown guard; latency measurement |
-| Jury mission report | P2 | Standalone HTML: KPI grid, beacon table, hazard audit, return status, print support |
+| Telemetry bar | P2 | Battery voltage estimate (3S Li-ion curve, labelled "est."), RSSI signal bars (0-4) |
+| E-STOP button | Revised | Toggles engage/release (release is confirmed); red banner names robots that heard it and robots out of reach; floating on phones |
+| Mission report | Revised | Printable HTML built from received data: measured trail clearance, robot-reported returns, blank verdict |
 | View switching | P3 | `/` (command post) vs `/harness` (simulation harness); client-side HARNESS detection |
-| Placement bar | P3 | Drag-and-drop event placement for victims, gas, fire |
+| Placement bar | P3 | Click-to-place event positions for victims, gas, fire |
 | Fault injection panel | P3 | Destroy writer, stuck writer, destroy beacon, cut/restore satellite link |
 | Restart panel | P3 | Speed (normal/fast/very_fast) and mode (autonomous/guided) selection |
 | Return home button | Unified | Available when writer is not FAILED/STUCK/HOME; disabled otherwise |
@@ -195,7 +196,9 @@
 | Dedup tests | P1 | UUID dedup with stale rejection |
 | Forward tests | P1 | Outage recovery forwards only latest snapshot |
 | Demo control tests | P1 | DemoController FSM transitions |
-| Dashboard tests | Unified | Route exposure, asset resolution, harness views, **E-STOP endpoint**, **jury report elements** |
+| Dashboard tests | Unified | Route exposure, asset resolution, harness views, E-STOP endpoint, report elements |
+| E-STOP tests | Added | Latching, retries, ack history, release, gateway reach report |
+| Standalone mission tests | Added | Every Writer outcome end to end, priority order, keep-outs, E-STOP, link outage, beacon loss, brief validation |
 | Headless demo | P1 | tools/headless_demo.py exercises information flow without ROS |
 
 ## Tools

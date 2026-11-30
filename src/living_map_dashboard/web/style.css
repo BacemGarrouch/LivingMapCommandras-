@@ -325,7 +325,7 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   .beacon-field { padding-inline: 12px; }
   .status-strip .subtle { display: none; }
   .topbar { flex-wrap: wrap; }
-  .map-wrap { height: 360px; }
+  .map-wrap { height: 300px; }
   .legend { font-size: 11px; gap: 4px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -487,7 +487,9 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
 body.estop-on .map-wrap { box-shadow: inset 0 0 0 2px rgba(255, 96, 96, .55); }
 
 @media (max-width: 760px) {
-  /* Keep the stop reachable wherever the operator has scrolled. */
+  /* Keep the stop reachable wherever the operator has scrolled. The top bar must not
+     create a containing block (backdrop-filter does), or "fixed" would pin to it. */
+  .topbar { position: static; backdrop-filter: none; }
   .btn-estop { position: fixed; right: 14px; bottom: 14px; z-index: 50; padding: 14px 18px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, .6); }
   .estop-banner { flex-direction: column; align-items: flex-start; }

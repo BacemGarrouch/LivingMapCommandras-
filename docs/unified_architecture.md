@@ -42,8 +42,8 @@ brief Executor and Fire robots, which resolve events and write results back.
 |  [State Manager] <--snapshots-- gateway telemetry               |
 |  [Demo Controller] <--staged FSM--> fleet orchestration         |
 |  [Web Dashboard] <--FastAPI/WebSocket--> browser UI             |
-|  [E-STOP] --> zero-Twist to all robots                          |
-|  [Jury Report] --> printable HTML mission report                |
+|  [E-STOP] --> uplink --> gateway radio broadcast (latched)     |
+|  [Report] --> printable evidence report from received data     |
 +================================================================+
 ```
 
@@ -155,29 +155,41 @@ The view is detected client-side: `HARNESS = location.pathname === '/harness'`
 ### E-STOP flow
 
 ```
-Browser button --> POST /api/estop {reason}
-  --> send_estop() callback (node.py)
-    --> emergency_stop() method
-      --> publish Twist(linear=0, angular=0) to each robot's /cmd_vel
-  --> Response: {accepted: true, message: "EMERGENCY STOP issued..."}
+Browser button --> POST /api/estop {engaged: true}            (202: "sent", never "stopped")
+  --> DemoController.emergency_stop(): latch, cancel automatic sequencing,
+      drop pending commands, halt the verified fleet tracker
+  --> uplink {kind: "estop", engaged, request_id}  (long-distance link; retried every 3 s, same ID)
+    --> gateway.on_estop(): refuse briefs/start/recall while engaged
+      --> inside/estop (String JSON, TRANSIENT_LOCAL): {engaged, robots: [ids in radio reach]}
+        --> Writer: pause exploration (explorer cancels its goal), zero cmd_vel, E_STOPPED
+        --> Executors: cancel Nav2 goals, hold zero cmd_vel, E_STOPPED, mission -> failed
+      --> ack: "E-STOP broadcast heard by ...; OUT OF REACH: ..."
+  <-- dashboard banner shows exactly which robots heard it
 ```
 
-The endpoint returns 200 with `accepted: true` whenever the handler runs, including in standalone
-(no-ROS) mode where there are no robots to publish to; it returns 503 only if the node's
-`estop` handler reports failure. The 2-second anti-double-click cooldown is client-side (`app.js`,
-`wireEstop`), not enforced by the server. The robots stopped are `writer`, `executor` and
-`firebot` (their own `/<robot>/cmd_vel` topics; there is no shared `/robot_estop` topic).
+The command post has no direct line to any robot (design rule 3), so the stop
+crosses the satellite link and the mine radio like every other command. During
+a link outage it is queued and retried; if no acknowledgement arrives after ten
+attempts the dashboard says robots may still be moving. Release is an explicit,
+confirmed operator action and nothing resumes by itself: a halted Executor
+reports `MISSION_FAILED` ("halted by emergency stop") and must be re-briefed.
+The robot-side handling (Writer and Executor nodes) has not been run under ROS
+in this revision; the command-post, gateway logic and standalone simulator paths
+are covered by tests.
 
-### Jury mission report
+### Mission report
 
-The report generator (`buildMissionReportHTML()`) produces a standalone HTML
-document with:
-1. **Mission Duration** and sortie timeline
-2. **Beacons Detected vs. Resolved** table
-3. **Hazard Avoidance Verification** audit
-4. **Confirmation that All Robots Safely Returned to Entrance**
-5. KPI grid: duration, objectives resolved, hazard breaches, entrance egress
-6. Print/save-as-PDF support
+`buildMissionReportHTML()` produces a printable HTML document built only from
+the telemetry the command post received:
+1. **Mission Duration** and the command-post sequence, including any E-STOP
+2. **Beacons Detected vs. Resolved** (fires and victims are objectives; gas and
+   blocked paths are avoided, not resolved)
+3. **Hazard Avoidance Verification**: closest approach of each rescue robot's
+   reported trail to each hazard, against its keep-out radius (evidence from
+   bounded trails, not proof)
+4. **Robots Returned to the Entrance**: each robot's own `at_entrance` /
+   `return_failed` report
+5. A blank evaluator sign-off (no pre-ticked verdict)
 
 ## ROS interface contract
 
@@ -220,7 +232,7 @@ resolved against it.
 | `inside/<robot>_beacon_write`, `inside/<robot>_beacon_confirmed` | ByteMultiArray / UInt16 | default | Executors | Radio / Gateway |
 | `/living_map/writer_return_request` | Bool | TRANSIENT_LOCAL, RELIABLE | Gateway | Writer |
 | `link/gateway_tx`, `link/command_post_tx`, `link/status` | String (JSON) / Bool | default | Gateway / Command Post / Link sim | Link sim / Gateway |
-| `/<robot>/cmd_vel` (`writer`, `executor`, `firebot`) | Twist | default | Command Post (E-STOP) | Robot |
+| `inside/estop` | String (JSON `{engaged, robots, request_id}`) | TRANSIENT_LOCAL, RELIABLE | Gateway | Writer, Executors |
 
 ## Configuration
 

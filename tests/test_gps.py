@@ -1,5 +1,5 @@
 import pytest
-from living_map_gateway.coordinate import *
+from living_map_gateway.coordinate import map_to_wgs84
 def test_origin_and_axes():
  lat0,lon0=36.8,10.18
  assert map_to_wgs84(0,0,lat0,lon0,0)==pytest.approx((lat0,lon0))
