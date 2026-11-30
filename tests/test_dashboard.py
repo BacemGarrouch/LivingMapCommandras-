@@ -32,21 +32,43 @@ def test_command_post_and_harness_views_are_separate():
     assert calls == [(False, 20.0), (True, None)]
 
 
-def test_estop_endpoint_halts_all_robots():
+def test_estop_endpoint_goes_through_the_uplink_and_never_claims_robots_stopped():
     import asyncio
     import httpx
-    estop_called = []
-    app = create_app(CommandPostState(), lambda payload: True, send_estop=lambda: estop_called.append(True))
+    from living_map_command_post.demo import DemoController
+    state = CommandPostState()
+    sent = []
+    demo = DemoController(state, sent.append)
+    app = create_app(state, lambda payload: True, demo)
 
     async def exercise():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            nothing = await client.post("/api/estop", json={"engaged": False})
+            assert nothing.status_code == 409  # nothing to release yet
             res = await client.post("/api/estop", json={"reason": "Jury safety stop"})
-            assert res.status_code == 200
+            assert res.status_code == 202
             data = res.json()
-            assert data["accepted"] is True
-            assert "EMERGENCY STOP" in data["message"]
+            assert data["accepted"] is True and data["engaged"] is True
+            assert "waiting for confirmation" in data["message"]
+            # A brief is refused while the stop is latched.
+            blocked = await client.post("/api/mission", json={"robot_id": "executor"})
+            assert blocked.status_code == 409
+            released = await client.post("/api/estop", json={"engaged": False})
+            assert released.status_code == 202 and released.json()["engaged"] is False
     asyncio.run(exercise())
-    assert estop_called == [True]
+    assert [p["kind"] for p in sent] == ["estop", "estop"]
+    assert sent[0]["engaged"] is True and sent[1]["engaged"] is False
+
+
+def test_estop_without_command_channel_is_reported_unavailable():
+    import asyncio
+    import httpx
+    app = create_app(CommandPostState(), lambda payload: True)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post("/api/estop", json={})).status_code == 503
+    asyncio.run(exercise())
 
 
 def test_jury_mission_report_exporter_elements_and_sections():

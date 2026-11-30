@@ -44,6 +44,19 @@ FLEET = {
 # fires first, then reach victims. Gas has no capable robot and is only avoided.
 MISSION_TYPES = [4, 1]
 READY_STATES = {"READY", "MISSION_FAILED"}
+# Commands that would set a robot in motion: refused while the E-STOP is latched.
+MOTION_ACTIONS = {"full_demo", "start", "dispatch", "return_home"}
+ESTOP_RETRY_S = 3.0
+ESTOP_ATTEMPTS = 10
+
+
+def find_ack(snapshot, request_id):
+    """The gateway's acknowledgement of ``request_id``, if it has arrived."""
+    demo = snapshot.get("demo", {}) or {}
+    for ack in [demo.get("ack") or {}] + list(demo.get("recent_acks") or []):
+        if isinstance(ack, dict) and ack.get("request_id") == request_id:
+            return ack
+    return None
 FRESHNESS_RANK = {"FRESH": 0, "AGING": 1, "STALE": 2, "EXPIRED": 3}
 
 
@@ -131,6 +144,12 @@ class DemoController:
         # Set once the Writer was destroyed and went radio silent before its last FAILED
         # transmission could get out: it is lost, even though its last report says otherwise.
         self.writer_lost = False
+        # Emergency stop, tracked apart from ordinary commands so nothing can queue
+        # in front of it. ``estop`` is the operator's latched intent; ``estop_pending``
+        # the uplink request awaiting the gateway's acknowledgement.
+        self.estop = False
+        self.estop_pending = None
+        self.estop_report = None
         # Independent verified-state tracker. The legacy demo state machine
         # remains responsible for UI sequencing; this tracker supplies an
         # objective/return verification record from live snapshots.
@@ -155,6 +174,10 @@ class DemoController:
                     "fleet": {robot_id: {"model": spec["model"], "role": spec["role"]}
                               for robot_id, spec in self.fleet.items()},
                     "verified_fleet": self.verified_fleet.snapshot(),
+                    "estop": {"engaged": self.estop,
+                              "pending": self.estop_pending is not None,
+                              "attempts": (self.estop_pending or {}).get("attempts", 0),
+                              "report": copy.deepcopy(self.estop_report)},
                     "events": copy.deepcopy(self.events)}
 
     @staticmethod
@@ -254,8 +277,67 @@ class DemoController:
                       target_beacon_ids=beacons,
                       objective=f"In priority order ({names}), reach and {action_text} using inherited memories.")
 
+    # -- emergency stop --------------------------------------------------
+    def emergency_stop(self, engaged=True, reason="Operator emergency stop"):
+        """Latch (or release) the E-STOP and send it through the gateway uplink.
+
+        Takes priority over everything: automatic sequencing is cancelled at once,
+        any ordinary command awaiting acknowledgement is abandoned, and the
+        fleet tracker is halted. Whether robots actually stopped is only known
+        from the gateway's acknowledgement (which names the robots in radio reach)
+        and from their E_STOPPED telemetry; nothing here claims it.
+        """
+        with self.lock:
+            engaged = bool(engaged)
+            if not engaged and not self.estop and self.estop_pending is None:
+                raise DemoError("Emergency stop is not engaged.")
+            self.estop = engaged
+            request = {"kind": "estop", "engaged": engaged, "reason": str(reason)[:256],
+                       "request_id": uuid.uuid4().hex}
+            self.estop_pending = {"payload": request, "attempts": 1, "sent_at": self.clock()}
+            self.estop_report = None
+            if engaged:
+                self.automatic = False
+                self.pending = None
+                self.dispatch_queue = []
+                self.verified_fleet.halt()
+                self._transition("HALTED", f"EMERGENCY STOP sent through the gateway uplink ({reason}); "
+                                           "awaiting confirmation of which robots heard it", 10 ** 6)
+            else:
+                self._transition("READY", "E-STOP release sent. Robots stay where they are: "
+                                          "nothing resumes by itself. Re-brief or start a new demo.")
+            self.send(request)
+            return request["request_id"]
+
+    def _tick_estop(self, snapshot):
+        pending = self.estop_pending
+        if pending is None:
+            return
+        ack = find_ack(snapshot, pending["payload"]["request_id"])
+        if ack is not None:
+            self.estop_pending = None
+            self.estop_report = dict((snapshot.get("demo") or {}).get("estop") or {},
+                                     message=ack.get("message", ""), success=bool(ack.get("success")))
+            prefix = "Gateway confirms" if ack.get("success") else "WARNING"
+            self._log(f"{prefix}: {ack.get('message', 'E-STOP acknowledged')}")
+            if self.estop:
+                self.message = ack.get("message", "E-STOP acknowledged by the gateway")
+            return
+        if self.clock() - pending["sent_at"] >= ESTOP_RETRY_S:
+            if pending["attempts"] >= ESTOP_ATTEMPTS:
+                self.estop_pending = None
+                self.estop_report = {"success": False, "message": "No gateway acknowledgement for the E-STOP"}
+                self._log("WARNING: no gateway acknowledgement for the E-STOP after "
+                          f"{ESTOP_ATTEMPTS} attempts. Check the satellite link; robots may still be moving.")
+                return
+            pending["attempts"] += 1
+            pending["sent_at"] = self.clock()
+            self.send(pending["payload"])  # same request ID: the gateway deduplicates
+
     def request(self, action, outcome=None, beacon_id=None):
         with self.lock:
+            if self.estop and action in MOTION_ACTIONS:
+                raise DemoError("Emergency stop is engaged. Release it before moving any robot.")
             snapshot = self.state.snapshot()
             self._update_verified_fleet(snapshot)
             writer = snapshot.get("robots", {}).get("writer", {}).get("state")
@@ -329,9 +411,12 @@ class DemoController:
     def tick(self):
         with self.lock:
             snapshot = self.state.snapshot()
+            self._tick_estop(snapshot)
+            if self.estop:
+                return  # nothing automatic happens while the stop is latched
             if self.pending:
-                ack = snapshot.get("demo", {}).get("ack", {})
                 payload = self.pending["payload"]
+                ack = find_ack(snapshot, payload["request_id"]) or {}
                 if ack.get("request_id") == payload["request_id"]:
                     self.pending = None
                     if not ack.get("success"):

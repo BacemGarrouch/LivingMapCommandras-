@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import yaml
@@ -16,7 +17,6 @@ from .watchdog import RobotWatchdog, LOST
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
@@ -34,8 +34,6 @@ class CommandPost(Node):
         for robot_id in ("writer", "executor", "firebot"):
             self.watchdog.register(robot_id)
         self.mission_pub = self.create_publisher(String, "link/command_post_tx", 20)
-        self.estop_pubs = {robot_id: self.create_publisher(Twist, f"/{robot_id}/cmd_vel", 10)
-                          for robot_id in ("writer", "executor", "firebot")}
         self.create_subscription(String, "command_post/link_rx", self.on_snapshot, 50)
         self.outbox = queue.SimpleQueue()
         self.pending_missions: dict[str, dict] = {}
@@ -78,6 +76,8 @@ class CommandPost(Node):
             self.set_link(True)
         self._apply_watchdog_state()
         self.demo.tick()
+        if self.demo.estop:
+            self.pending_missions.clear()  # never re-send a brief behind a latched stop
         now = time.monotonic()
         for request_id, pending in list(self.pending_missions.items()):
             if now < pending["next_try"]:
@@ -130,21 +130,10 @@ class CommandPost(Node):
                 if robot_id in robots and health == LOST:
                     robots[robot_id]["comms"] = "COMMUNICATION_LOST"
 
-    def emergency_stop(self) -> bool:
-        zero = Twist()
-        for publisher in self.estop_pubs.values():
-            publisher.publish(zero)
-        self.demo.note("Emergency stop sent to all robots")
-        return True
-
-    def emergency_stop_void(self) -> None:
-        """Same as emergency_stop() but returns None (for send_estop callback)."""
-        self.emergency_stop()
-
     def request_mission(self, payload: dict) -> bool:
         """Send a WHO/WHAT mission through the uplink; the gateway validates it."""
         payload = dict(payload)
-        payload.setdefault("request_id", __import__("uuid").uuid4().hex)
+        payload.setdefault("request_id", uuid.uuid4().hex)
         request_id = payload["request_id"]
         if request_id in self.sent_mission_ids:
             return True
@@ -169,7 +158,7 @@ class CommandPost(Node):
         port = int(os.environ.get("LIVING_MAP_COMMAND_POST_PORT", "8081"))
         app = create_app(self.state, self.request_mission, self.demo, self.request_restart,
                          lambda: scenario_layout(Path(os.environ.get("LIVING_MAP_ROOT", ""))),
-                         self.set_link, estop=self.emergency_stop, send_estop=self.emergency_stop_void)
+                         self.set_link)
         thread = threading.Thread(
             target=lambda: uvicorn.run(app, host=host, port=port, log_level="warning"),
             daemon=True,

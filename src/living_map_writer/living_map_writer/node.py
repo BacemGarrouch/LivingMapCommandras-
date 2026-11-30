@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import rclpy
 from geometry_msgs.msg import Pose, Twist
 from nav_msgs.msg import Odometry
@@ -43,6 +45,8 @@ class Writer(Node):
         self.battery = Battery(level_pct=float(self.get_parameter("battery_start_pct").value))
         self.failure_reason = ""
         self.return_requested = False
+        self.recalled = False          # operator asked the Writer to come home
+        self.estopped = False          # E-STOP heard over the radio; latched until released
         self.last_tick_s: float | None = None
         self.enabled = bool(self.get_parameter("auto_explore").value)
         # The battery drains only once the sortie has started: a Writer waiting at the
@@ -73,6 +77,8 @@ class Writer(Node):
         self.create_service(SetBool, "writer/set_stuck", self.set_stuck)
         self.create_subscription(Odometry, "/writer/odom", self.on_odom, 10)
         self.create_subscription(String, "writer_explorer_state", self.on_explorer_state, qos)
+        self.create_subscription(Bool, "writer_return_request", self.on_return_request, qos)
+        self.create_subscription(String, "inside/estop", self.on_estop, qos)
         self.create_timer(0.5, self.tick)
         self.failed_pub.publish(Bool(data=False))
         self.enabled_pub.publish(Bool(data=self.enabled))
@@ -82,7 +88,37 @@ class Writer(Node):
     def _now_s(self) -> float:
         return self.get_clock().now().nanoseconds / 1e9
 
+    def on_return_request(self, msg: Bool) -> None:
+        # The same latched topic carries the Writer's own battery-reserve request and an
+        # operator recall relayed by the gateway; remember which one it was.
+        if msg.data and not self.return_requested:
+            self.recalled = True
+
+    def on_estop(self, msg: String) -> None:
+        """Obey an E-STOP broadcast naming the Writer: stop and stay paused after release."""
+        try:
+            data = json.loads(msg.data)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(data, dict) or "writer" not in (data.get("robots") or []):
+            return
+        engaged = bool(data.get("engaged"))
+        if engaged == self.estopped:
+            return
+        self.estopped = engaged
+        if engaged:
+            self.enabled = False
+            self.enabled_pub.publish(Bool(data=False))  # the explorer cancels its goal
+            self.cmd.publish(Twist())
+            self.get_logger().error("E-STOP: exploration halted, motors commanded to zero")
+        else:
+            self.get_logger().warning("E-STOP released; Writer stays paused until restarted")
+
     def set_enabled(self, request, response):
+        if self.estopped and request.data:
+            response.success = False
+            response.message = "Emergency stop is engaged; release it before exploring."
+            return response
         if self.failed:
             response.success = False
             response.message = "Writer has failed; restart the demo to explore again."
@@ -167,10 +203,13 @@ class Writer(Node):
             return "FAILED", f"Lost: {self.failure_reason}; last transmission before radio loss"
         if self.stuck:
             return "STUCK", f"Stuck: {self.stuck_reason}; still reporting and relaying"
+        if self.estopped:
+            return "E_STOPPED", "Emergency stop engaged; motors at zero, exploration halted"
         if self.explorer_state == "HOME":
             return "HOME", "Back at the entrance: sortie complete, full map uploaded"
         if self.explorer_state == "RETURNING":
-            why = "battery reserve reached" if self.return_requested else "exploration finished"
+            why = ("battery reserve reached" if self.return_requested
+                   else "recalled by the operator" if self.recalled else "exploration finished")
             return "RETURNING", f"{why[0].upper()}{why[1:]}; returning to the entrance"
         if self.enabled:
             return "ONLINE", "Exploring"
@@ -196,7 +235,7 @@ class Writer(Node):
 
     def tick(self) -> None:
         now = self._now_s()
-        if self.failed or self.stuck or not self.enabled:
+        if self.failed or self.stuck or self.estopped or not self.enabled:
             self.cmd.publish(Twist())
         if self.failed and self.failed_at is not None and now - self.failed_at > float(
                 self.get_parameter("dying_gasp_s").value):

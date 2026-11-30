@@ -3,15 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import uuid
 from pathlib import Path
-from typing import Callable, List, Literal
+from typing import List, Literal
 
-from fastapi import FastAPI, WebSocket, HTTPException
-
-from .demo import DemoError
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from .demo import DemoError
 
 
 class MissionRequest(BaseModel):
@@ -52,7 +53,8 @@ class RestartRequest(BaseModel):
 
 
 class EStopRequest(BaseModel):
-    """Optional payload for the emergency-stop endpoint (all fields are informational)."""
+    """Engage (default) or release the latched emergency stop."""
+    engaged: bool = True
     reason: str = Field(default="Operator emergency stop", max_length=256)
 
 
@@ -68,9 +70,7 @@ def _dashboard_dir() -> Path | None:
     return source if source.exists() else None
 
 
-def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None,
-               estop: Callable[[], bool] | None = None,
-               send_estop: Callable[[], None] | None = None) -> FastAPI:
+def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_link=None) -> FastAPI:
     app = FastAPI(title="LivingMap Command Post")
     web = _dashboard_dir()
     if web:
@@ -110,25 +110,27 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     def api_state():
         return snapshot()
 
-    @app.post("/api/estop")
-    async def emergency_stop(payload: EStopRequest = EStopRequest()):
-        """Emergency stop: publish zero-velocity to every robot immediately.
+    @app.post("/api/estop", status_code=202)
+    def emergency_stop(payload: EStopRequest = EStopRequest()):
+        """Latch or release the emergency stop.
 
-        Guaranteed to be handled within the HTTP round-trip (< 50 ms on LAN).
-        When the ROS 2 node is running, ``send_estop`` (or legacy ``estop``)
-        flushes zero-Twist messages to every robot's /cmd_vel topic.  In
-        standalone mode the call still returns 200 so the UI always shows
-        the action was acknowledged.
+        The command post has no direct line to any robot: the stop travels over
+        the long-distance link to the gateway, which broadcasts it on the mine
+        radio. This endpoint therefore answers 202 (sent), never "robots
+        stopped". The gateway's acknowledgement - naming the robots in radio
+        reach - arrives in ``demo_control.estop`` of the live state.
         """
-        handler = send_estop if send_estop is not None else estop
-        if handler is not None:
-            result = handler()
-            # send_estop returns None, estop returns bool -- normalise
-            if result is False:
-                raise HTTPException(503, "Emergency stop unavailable")
+        if demo is None:
+            raise HTTPException(503, "Emergency stop unavailable: no command channel to the gateway")
+        try:
+            request_id = demo.emergency_stop(payload.engaged, payload.reason)
+        except DemoError as exc:
+            raise HTTPException(409, str(exc)) from exc
         return {
-            "accepted": True,
-            "message": f"EMERGENCY STOP issued \u2014 all robots commanded to zero velocity. Reason: {payload.reason}",
+            "accepted": True, "engaged": payload.engaged, "request_id": request_id,
+            "message": ("E-STOP sent through the gateway uplink; waiting for confirmation of which robots heard it"
+                        if payload.engaged else
+                        "E-STOP release sent. Nothing resumes by itself: re-brief robots explicitly."),
         }
 
     @app.post("/api/demo")
@@ -166,7 +168,9 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
     @app.post("/api/mission")
     async def mission(payload: MissionRequest):
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-        data["request_id"] = payload.request_id or __import__("uuid").uuid4().hex
+        data["request_id"] = payload.request_id or uuid.uuid4().hex
+        if demo is not None and getattr(demo, "estop", False):
+            raise HTTPException(409, "Emergency stop is engaged. Release it before briefing a robot.")
         try:
             accepted = bool(send_mission(data))
         except ValueError as exc:
@@ -180,8 +184,8 @@ def create_app(state, send_mission, demo=None, restart=None, scenario=None, set_
             while True:
                 await sock.send_text(json.dumps(snapshot()))
                 await asyncio.sleep(0.5)
-        except Exception:
-            pass
+        except (WebSocketDisconnect, RuntimeError, ConnectionError):
+            pass  # browser closed or reconnected
 
     return app
 
