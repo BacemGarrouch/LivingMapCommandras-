@@ -468,3 +468,28 @@ h1 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.02
   }
   body.printing-report .no-print { display: none !important; }
 }
+
+/* ---------- Latched emergency stop ---------- */
+.btn-estop.engaged {
+  background: #2a0c0c; color: #ffb3b3; border-color: #ff6060; animation: none;
+}
+.btn-estop:disabled { opacity: .6; cursor: progress; }
+.estop-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px clamp(16px, 3vw, 36px);
+  background: repeating-linear-gradient(135deg, #3a0d0d 0 14px, #300a0a 14px 28px);
+  border-bottom: 1px solid #ff6060; color: #ffd5d5; font-size: 13px;
+}
+.estop-banner[hidden] { display: none; }
+.estop-banner strong { display: block; color: #fff; letter-spacing: .08em; font-size: 13px; margin-bottom: 2px; }
+.estop-banner .estop-warn { display: block; color: #ffd34d; font-weight: 700; margin-top: 3px; }
+.estop-banner .btn { width: auto; flex: none; border-color: #ff8080; color: #fff; background: transparent; }
+body.estop-on .map-wrap { box-shadow: inset 0 0 0 2px rgba(255, 96, 96, .55); }
+
+@media (max-width: 760px) {
+  /* Keep the stop reachable wherever the operator has scrolled. */
+  .btn-estop { position: fixed; right: 14px; bottom: 14px; z-index: 50; padding: 14px 18px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .6); }
+  .estop-banner { flex-direction: column; align-items: flex-start; }
+  .foot { padding-bottom: 70px; }
+}

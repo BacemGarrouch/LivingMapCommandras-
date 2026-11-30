@@ -464,6 +464,9 @@ class DemoController:
                 if self.automatic and self.clock() > self.deadline:
                     self._fail("Gateway telemetry became stale. Restore the link and retry.")
                 return
+            # The verified tracker previously advanced only when the operator clicked a
+            # button, so it froze in its first phase during automatic runs.
+            self._update_verified_fleet(snapshot)
             writer = snapshot.get("robots", {}).get("writer", {}).get("state")
             silent = snapshot.get("robots", {}).get("writer", {}).get("comms") == "SILENT"
             if self.phase == "WAITING_FAILURE" and (writer == "FAILED" or silent):
